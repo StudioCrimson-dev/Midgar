@@ -7,7 +7,7 @@ pkgver=2.0.0
 pkgrel=1
 pkgdesc="A private, offline personal library for writing and reading your own books"
 arch=('any')
-url="https://github.com/StudioCrimson-dev/The-Library"
+url="https://github.com/StudioCrimson-dev/Midgar"
 license=('GPL-3.0-or-later')
 depends=(
   'python'

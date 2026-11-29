@@ -264,8 +264,8 @@ class MainWindow(Adw.ApplicationWindow):
             application_name=APP_NAME, application_icon=APP_ID, version=VERSION,
             developer_name="Studio Crimson",
             comments="A private, offline library for writing and reading your own books.",
-            issue_url="https://github.com/StudioCrimson-dev/The-Library/issues",
-            website="https://github.com/StudioCrimson-dev/The-Library",
+            issue_url="https://github.com/StudioCrimson-dev/Midgar/issues",
+            website="https://github.com/StudioCrimson-dev/Midgar",
             debug_info=(f"Library: {self.store.path}\nBooks: {s['books']}\nChapters: {s['chapters']}\n"
                         f"Pictures: {s['images']}\nSize: {s['bytes'] / 1_048_576:.1f} MiB\n"
                         f"Snapshots: {paths.snapshot_dir()}\n"),

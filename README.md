@@ -40,8 +40,8 @@ connections — ever.
 ## Install (Arch Linux)
 
 ```bash
-git clone https://github.com/StudioCrimson-dev/The-Library.git
-cd The-Library/packaging/arch
+git clone https://github.com/StudioCrimson-dev/Midgar.git
+cd Midgar/packaging/arch
 makepkg -si
 ```
 
@@ -77,6 +77,46 @@ No build step is needed during development:
 ```
 
 Run the tests with `/usr/bin/python -m pytest`.
+
+## Updating
+
+Midgar never checks for updates by itself (it makes no network connections),
+so updating is a quick manual step. Your library is never touched by an
+update — it lives in `~/.local/share/midgar`, separate from the app.
+
+1. Go to the folder you cloned Midgar into (`Midgar`, or `The-Library` if you
+   cloned it before the repository was renamed — both work) and fetch the
+   latest version:
+
+   ```bash
+   cd ~/Midgar          # or wherever you cloned it
+   git pull
+   ```
+
+2. Rebuild and reinstall the package; pacman replaces the old version:
+
+   ```bash
+   cd packaging/arch
+   makepkg -si --cleanbuild
+   ```
+
+3. Restart Midgar if it was open.
+
+To check which version you have, open **About Midgar** in the main menu.
+
+**Get notified about new versions:** on the repository page click
+**Watch → Custom → Releases**. GitHub will then email you when a new release
+is published.
+
+**Optional — before a big update**, make a backup with *Back Up Library…*
+(`Ctrl+Shift+B`). Midgar also keeps a daily snapshot automatically.
+
+If you cloned before the rename, you can point your copy at the new address
+(the old one keeps redirecting, so this is only tidying up):
+
+```bash
+git remote set-url origin https://github.com/StudioCrimson-dev/Midgar.git
+```
 
 ## Hyprland notes
 
