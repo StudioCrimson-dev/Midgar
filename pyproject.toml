@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,13 @@ name = "midgar"
 version = "2.0.0"
 description = "A private, offline personal library for writing and reading your own books"
 readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+classifiers = [
+    "Environment :: X11 Applications :: GTK",
+    "Operating System :: POSIX :: Linux",
+]
 # PyGObject, GTK 4, libadwaita, WebKitGTK 6 and GtkSourceView 5 come from the
 # system package manager (see packaging/arch/PKGBUILD), not from PyPI.
 dependencies = []
