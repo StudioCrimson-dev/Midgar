@@ -255,4 +255,25 @@ chapter's text into a `.md` file and use **Import Markdown…** in the book
 
 ## License
 
-Currently none, because the project is private.
+Midgar is free software, licensed under the **GNU General Public License,
+version 3 or (at your option) any later version** (GPL-3.0-or-later).
+
+```
+Copyright (C) 2026 Studio Crimson
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+this program (see `LICENSE`). If not, see <https://www.gnu.org/licenses/>.
+
+The name "Midgar" and the Midgar icon identify the official apps. If you
+distribute a modified version, please give it a different name and icon so
+people can tell it apart from the original.
+```
