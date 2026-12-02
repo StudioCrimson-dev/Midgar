@@ -23,6 +23,12 @@
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="2.1.0" date="2026-12-02">
+      <description>
+        <p>PDFs: add PDFs to your books and read them in a built-in viewer, kept exactly as they are —
+        with page thumbnails, outline, zoom, search, text selection and links.</p>
+      </description>
+    </release>
     <release version="2.0.0" date="2026-11-25">
       <description><p>Rebuilt as a native GTK 4 / libadwaita application.</p></description>
     </release>

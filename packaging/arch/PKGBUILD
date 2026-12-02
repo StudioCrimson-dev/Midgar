@@ -3,7 +3,7 @@
 # Builds Midgar from this source checkout:
 #   cd packaging/arch && makepkg -si
 pkgname=midgar
-pkgver=2.0.0
+pkgver=2.1.0
 pkgrel=1
 pkgdesc="A private, offline personal library for writing and reading your own books"
 arch=('any')
@@ -17,6 +17,8 @@ depends=(
   'webkitgtk-6.0'
   'gtksourceview5'
   'gdk-pixbuf2'
+  'poppler-glib'
+  'python-cairo'
 )
 makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
 checkdepends=('python-pytest')

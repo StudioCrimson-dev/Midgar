@@ -17,7 +17,9 @@ from __future__ import annotations
 import re
 from typing import Callable, Optional
 
-ImageResolver = Callable[[str], Optional[str]]   # image id → data: URI (or None)
+# image id → data: URI (or None), or for an attachment such as a PDF a dict
+# {"src": preview data: URI, "href": link that opens it, "caption": text} rendered as a card.
+ImageResolver = Callable[[str], "Optional[str | dict]"]
 
 FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})([^`]*)$")
 HEADING = re.compile(r"^\s{0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
@@ -246,6 +248,10 @@ class _Renderer:
             src = self.resolver(stored.group(1)) if self.resolver else None
             if not src:
                 return f'<span class="img-note">Missing image{": " + alt if alt else ""}</span>'
+            if isinstance(src, dict):     # an attachment (PDF): preview card that opens the viewer
+                return (f'<a class="embed" href="{esc(src["href"])}" title="Open">'
+                        + (f'<img src="{src["src"]}" alt="{alt}">' if src.get("src") else "")
+                        + f'<span class="embed-caption">{esc(src.get("caption", ""))}</span></a>')
             u = src
         return f'<img src="{u}" alt="{alt}">'
 

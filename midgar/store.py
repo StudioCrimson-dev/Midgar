@@ -308,7 +308,7 @@ class Store:
             c.executemany("UPDATE chapters SET position=? WHERE id=? AND book_id=?",
                           [(i, cid, book_id) for i, cid in enumerate(ordered_ids)])
 
-    # ── images ─────────────────────────────────────────────────
+    # ── images (and other attachments, e.g. PDFs — stored byte-for-byte) ──
     def add_image(self, mime: str, data: bytes) -> str:
         iid = new_id()
         with self.transaction() as c:
@@ -319,6 +319,11 @@ class Store:
     def get_image(self, image_id: str) -> tuple[str, bytes] | None:
         row = self._conn.execute("SELECT mime, data FROM images WHERE id=?", (image_id,)).fetchone()
         return (row["mime"], bytes(row["data"])) if row else None
+
+    def image_info(self, image_id: str) -> tuple[str, int] | None:
+        """(mime, size in bytes) without loading the data — cheap enough for list rows."""
+        row = self._conn.execute("SELECT mime, length(data) AS n FROM images WHERE id=?", (image_id,)).fetchone()
+        return (row["mime"], row["n"]) if row else None
 
     def discard_pending(self, ids: Iterable[str]) -> None:
         """Forget about uploads from a cancelled session and delete them if unused."""

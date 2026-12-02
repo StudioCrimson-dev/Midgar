@@ -30,6 +30,8 @@ connections — ever.
 - **Pictures** — paste, drag-and-drop or insert images. Large photos are
   downscaled automatically; pictures are stored inside the library and
   referenced from the text as `img:<id>`.
+- **PDFs** — add PDFs to a book and read them in a built-in viewer, exactly
+  as they were made. See [PDFs](#pdfs) below.
 - **Library-wide search** — `Ctrl+F` searches book titles, descriptions,
   chapter titles and chapter text, with result snippets.
 - **Import Markdown** — bulk-import `.md` / `.markdown` / `.mdown` / `.txt`
@@ -50,7 +52,8 @@ test-suite and installs the `midgar` command, desktop entry, icon and
 AppStream metadata. Remove it with `sudo pacman -R midgar`.
 
 Runtime dependencies (installed automatically): `python`, `python-gobject`,
-`gtk4`, `libadwaita`, `webkitgtk-6.0`, `gtksourceview5`, `gdk-pixbuf2`.
+`gtk4`, `libadwaita`, `webkitgtk-6.0`, `gtksourceview5`, `gdk-pixbuf2`,
+`poppler-glib` and `python-cairo` (for PDFs).
 
 Recommended optional packages:
 
@@ -118,6 +121,48 @@ If you cloned before the rename, you can point your copy at the new address
 git remote set-url origin https://github.com/StudioCrimson-dev/Midgar.git
 ```
 
+## PDFs
+
+Midgar keeps PDFs **exactly as they are** — the file is stored byte-for-byte
+inside your library and displayed as-is, never converted to text or images.
+*Save a Copy…* gives you back the identical file.
+
+**Adding PDFs**
+
+- **As chapters:** in a book, open the ⋮ menu → **Import PDFs…**
+  (`Ctrl+Shift+I`). Each PDF becomes its own chapter, titled from the PDF's
+  metadata (or its file name), and is marked `PDF` in the chapter list.
+  Rename, move or delete it like any chapter.
+- **Inside a chapter:** in the editor, use *Insert pictures or PDFs*
+  (`Ctrl+Shift+I`), or drop / paste a PDF file into the text. The reader shows
+  it as a card with the first page; click it to open the full viewer.
+- **With Markdown imports:** select PDFs together with your `.md` files; links
+  such as `![Report](files/report.pdf)` are matched by file name.
+
+**The viewer** (modelled on Obsidian's PDF viewer)
+
+- Continuous scrolling, with a sidebar of **page thumbnails** and the PDF's
+  **outline** (table of contents). The sidebar hides itself in narrow windows.
+- Page number box, previous / next page, and zoom: **Fit Width**, **Fit
+  Page** or 50–400 % (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`, `Ctrl`+scroll, or pinch
+  on a touchpad).
+- **Find in PDF** (`Ctrl+F`): every match is highlighted; `Enter` /
+  `Shift+Enter` step through them.
+- **Select text and copy** (`Ctrl+C`) by dragging across it.
+- **Links**: links inside the PDF jump to their page; web links open in your
+  browser only when you click them.
+- **Password-protected PDFs** ask for the password each time you open them; it
+  is never saved.
+- Midgar remembers the page and zoom you left each PDF at.
+- ⋮ menu: *Save a Copy…*, *Open in Another App*, *Document Properties*.
+
+PDFs are rendered with Poppler (the engine behind GNOME's document viewers).
+It never runs scripts embedded in a PDF and never connects to the network.
+
+**Other Midgar apps:** libraries containing PDFs open fine in the Windows and
+macOS apps and the PDFs are kept safe there, but those apps don't display PDFs
+yet (an embedded PDF shows as a missing picture).
+
 ## Hyprland notes
 
 Midgar is a native Wayland client (no XWayland) and draws its own header bar,
@@ -160,6 +205,7 @@ so it doesn't depend on compositor decorations.
 | `Ctrl+E`                   | Edit chapter                        |
 | `Ctrl+Shift+N`             | New chapter                         |
 | `Ctrl+I` (reading)         | Import Markdown into this book      |
+| `Ctrl+Shift+I` (reading)   | Import PDFs into this book          |
 | `Alt+↑` / `Alt+↓`          | Move chapter up / down              |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Reader text size                |
 | `F9`                       | Toggle chapter sidebar              |
@@ -167,8 +213,14 @@ so it doesn't depend on compositor decorations.
 | `Ctrl+P`                   | Toggle Write / Preview              |
 | `Ctrl+B` / `Ctrl+I` (editor) | Bold / italic                     |
 | `Ctrl+K`                   | Insert link                         |
-| `Ctrl+Shift+I`             | Insert pictures                     |
+| `Ctrl+Shift+I` (editor)    | Insert pictures or PDFs             |
 | `Esc` / `Ctrl+W`           | Close the editor                    |
+| `Ctrl+F` (PDF)             | Find in the PDF                     |
+| `Enter` / `Shift+Enter`    | Next / previous match               |
+| `Ctrl+C` (PDF)             | Copy selected text                  |
+| `Ctrl+=` / `Ctrl+-` (PDF)  | Zoom in / out                       |
+| `Ctrl+0` (PDF)             | Fit width                           |
+| `Home` / `End` (PDF)       | First / last page                   |
 
 ## Your data
 
@@ -227,6 +279,8 @@ library or for testing).
 - **Remote images are never loaded.** `![](https://…)` shows a "remote image
   not loaded" note instead, so reading a chapter can't contact a server.
 - Links open in your web browser only when you click them.
+- PDFs are displayed by Poppler, which never runs scripts embedded in a PDF and
+  never fetches anything.
 - Markdown never renders raw HTML — it is escaped and shown as text, so
   imported files can't inject anything.
 
@@ -274,6 +328,8 @@ midgar/
 ├── editor_page.py   # Markdown editor (GtkSourceView) + preview
 ├── book_dialog.py   # New / edit book dialog
 ├── reader.py        # Hardened WebKit reading view
+├── pdf_view.py      # PDF viewer (Poppler): pages, thumbnails, outline, search, selection
+├── attachments.py   # PDF detection and how PDFs are referenced from chapters (no GTK)
 ├── markdown.py      # Dependency-free, escaping Markdown renderer
 ├── store.py         # SQLite data layer (no GTK — unit-tested)
 ├── transfer.py      # Markdown import, zip export/import (no GTK)
@@ -283,7 +339,7 @@ midgar/
 └── style.css        # App stylesheet
 data/                # .desktop file, AppStream metadata, icons
 packaging/arch/      # PKGBUILD
-tests/               # pytest suite for the storage, Markdown and transfer layers
+tests/               # pytest suite: storage, Markdown, import/export, PDFs
 ```
 
 ## Coming from the web version

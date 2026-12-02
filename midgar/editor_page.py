@@ -13,7 +13,8 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, GtkSource  # noqa: 
 
 from .images import prepare_image  # noqa: E402
 from .reader import ReaderView  # noqa: E402
-from .ui import IMAGE_FILTER, pick_files, plural, read_file, shortcut  # noqa: E402
+from . import attachments  # noqa: E402
+from .ui import ATTACH_FILTER, pick_files, plural, read_file, shortcut  # noqa: E402
 
 
 class EditorPage(Adw.NavigationPage):
@@ -192,7 +193,7 @@ class EditorPage(Adw.NavigationPage):
         btn(label="—", tip="Scene Break", cb=lambda: self.insert_block("---"))
         sep()
         btn("insert-link-symbolic", tip="Link (Ctrl+K)", cb=self.insert_link)
-        btn("insert-image-symbolic", tip="Insert Pictures (Ctrl+Shift+I) — you can also paste or drop them",
+        btn("insert-image-symbolic", tip="Insert Pictures or PDFs (Ctrl+Shift+I) — you can also paste or drop them",
             cb=self.pick_images)
         clamp = Adw.Clamp(maximum_size=780, tightening_threshold=600, child=bar, margin_start=16, margin_end=20)
         return clamp
@@ -316,11 +317,14 @@ class EditorPage(Adw.NavigationPage):
     def _insert_images(self, items: list[tuple[str, bytes]]):
         refs, failed = [], 0
         for name, data in items:
-            try:
-                blob, mime = prepare_image(data, name)
-            except ValueError:
-                failed += 1
-                continue
+            if attachments.is_pdf(data):          # PDFs are kept exactly as they are
+                blob, mime = data, attachments.PDF_MIME
+            else:
+                try:
+                    blob, mime = prepare_image(data, name)
+                except ValueError:
+                    failed += 1
+                    continue
             iid = self.store.add_image(mime, blob)
             self.session_images.add(iid)
             alt = re.sub(r"\.[^.]+$", "", name).replace("_", " ").replace("-", " ").strip()
@@ -334,10 +338,10 @@ class EditorPage(Adw.NavigationPage):
             buf.insert_at_cursor(lead + "\n\n".join(refs) + "\n")
             buf.end_user_action()
         if failed:
-            self.win.toast(f"{plural(failed, 'file')} couldn't be read as a picture")
+            self.win.toast(f"{plural(failed, 'file')} couldn't be read as a picture or PDF")
 
     def pick_images(self):
-        pick_files(self.win, "Insert Pictures", IMAGE_FILTER,
+        pick_files(self.win, "Insert Pictures or PDFs", ATTACH_FILTER,
                    lambda files: self._insert_images([read_file(f) for f in files]))
 
     def _on_paste(self, view):
