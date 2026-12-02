@@ -8,13 +8,15 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
+from . import attachments  # noqa: E402
 from .library_page import make_cover  # noqa: E402
+from .pdf_view import PdfView  # noqa: E402
 from .reader import ReaderView  # noqa: E402
 from .ui import confirm, counts_label, shortcut  # noqa: E402
 
 
 class ChapterRow(Gtk.ListBoxRow):
-    def __init__(self, page: "BookPage", chapter, number: int | None):
+    def __init__(self, page: "BookPage", chapter, number: int | None, is_pdf: bool = False):
         super().__init__()
         self.page, self.chapter = page, chapter
         box = Gtk.Box(spacing=10, margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
@@ -26,6 +28,11 @@ class ChapterRow(Gtk.ListBoxRow):
         title = Gtk.Label(label=chapter.title, xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END,
                           tooltip_text=chapter.title)
         box.append(title)
+        if is_pdf:
+            pill = Gtk.Label(label="PDF", valign=Gtk.Align.CENTER, tooltip_text="PDF document")
+            pill.add_css_class("info-pill")
+            pill.add_css_class("pdf-pill")
+            box.append(pill)
         if chapter.is_info:
             pill = Gtk.Label(label="INFO", valign=Gtk.Align.CENTER, tooltip_text="Information chapter")
             pill.add_css_class("info-pill")
@@ -76,6 +83,7 @@ class BookPage(Adw.NavigationPage):
         s = Gio.Menu()
         s.append("Edit Details…", "book.edit")
         s.append("Import Markdown…", "book.import")
+        s.append("Import PDFs…", "book.import-pdf")
         s.append("Export as Markdown…", "book.export")
         book_menu.append_section(None, s)
         s = Gio.Menu()
@@ -147,7 +155,10 @@ class BookPage(Adw.NavigationPage):
                                    action_name="book.edit-chapter", tooltip_text="Edit Chapter (Ctrl+E)")
         self.content_header.pack_end(self.edit_btn)
 
-        self.reader = ReaderView(self.store, on_pager=lambda d: self.step(-1 if d == "prev" else 1))
+        self.reader = ReaderView(self.store, on_pager=lambda d: self.step(-1 if d == "prev" else 1),
+                                 on_open_pdf=lambda pid: self.win.open_pdf(pid))
+        self.pdf = PdfView(win)
+        self.pdf.connect("status", lambda _v, msg: self.win.toast(msg))
         self.welcome = Adw.StatusPage(icon_name="x-office-document-symbolic")
         welcome_btn = Gtk.Button(label="New Chapter", halign=Gtk.Align.CENTER, action_name="book.new-chapter")
         welcome_btn.add_css_class("pill")
@@ -156,6 +167,7 @@ class BookPage(Adw.NavigationPage):
         self.content_stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
         self.content_stack.add_named(self.welcome, "welcome")
         self.content_stack.add_named(self.reader, "reader")
+        self.content_stack.add_named(self.pdf, "pdf")
         content = Adw.ToolbarView(content=self.content_stack)
         content.add_top_bar(self.content_header)
 
@@ -175,6 +187,7 @@ class BookPage(Adw.NavigationPage):
 
         self._install_actions()
         self.connect("showing", lambda *_a: self.reload())
+        self.connect("hiding", lambda *_a: self.pdf.close())
 
     # ── actions & shortcuts ─────────────────────────────────
     def _install_actions(self):
@@ -183,6 +196,7 @@ class BookPage(Adw.NavigationPage):
         for name, cb in (
             ("edit", lambda: self.win.edit_book(self.book_id)),
             ("import", lambda: self.win.import_markdown(self.book_id)),
+            ("import-pdf", lambda: self.win.import_pdfs(self.book_id)),
             ("export", lambda: self.win.export_books([self.book_id], self.book.title)),
             ("delete", lambda: self.win.delete_book(self.book_id)),
             ("new-chapter", lambda: self.win.open_editor(self.book_id, None)),
@@ -192,9 +206,9 @@ class BookPage(Adw.NavigationPage):
             ("move-down", lambda: self.move_current(+1)),
             ("prev", lambda: self.step(-1)),
             ("next", lambda: self.step(+1)),
-            ("zoom-in", lambda: self.reader.set_zoom(self.reader.zoom + 0.1)),
-            ("zoom-out", lambda: self.reader.set_zoom(self.reader.zoom - 0.1)),
-            ("zoom-reset", lambda: self.reader.set_zoom(1.0)),
+            ("zoom-in", lambda: self.pdf.zoom_in() if self._showing_pdf() else self.reader.set_zoom(self.reader.zoom + 0.1)),
+            ("zoom-out", lambda: self.pdf.zoom_out() if self._showing_pdf() else self.reader.set_zoom(self.reader.zoom - 0.1)),
+            ("zoom-reset", lambda: self.pdf.set_zoom_mode("fit-width") if self._showing_pdf() else self.reader.set_zoom(1.0)),
         ):
             act = Gio.SimpleAction(name=name)
             act.connect("activate", lambda _a, _p, cb=cb: cb())
@@ -211,6 +225,7 @@ class BookPage(Adw.NavigationPage):
                             ("<Control>Page_Down", "next"), ("<Control>plus", "zoom-in"),
                             ("<Control>equal", "zoom-in"), ("<Control>minus", "zoom-out"),
                             ("<Control>0", "zoom-reset"), ("<Control>i", "import"),
+                            ("<Control><Shift>i", "import-pdf"),
                             ("<Alt>Up", "move-up"), ("<Alt>Down", "move-down")):
             shortcut(self, accel, lambda n=name: self.actions[n].activate(None) if self.actions[n].get_enabled() else None)
         shortcut(self, "F9", lambda: self.split.set_show_sidebar(not self.split.get_show_sidebar()))
@@ -255,11 +270,23 @@ class BookPage(Adw.NavigationPage):
         for ch in self.chapters:
             if not ch.is_info:
                 number += 1
-            self.list.append(ChapterRow(self, ch, None if ch.is_info else number))
+            self.list.append(ChapterRow(self, ch, None if ch.is_info else number, self.pdf_of(ch) is not None))
         self.list_stack.set_visible_child_name("list" if self.chapters else "empty")
         if self.current_id and not any(c.id == self.current_id for c in self.chapters):
             self.current_id = None
         self.show_chapter(self.current_id)
+
+    def pdf_of(self, chapter) -> str | None:
+        """The attachment id if this chapter is a PDF chapter (its whole text is one PDF embed)."""
+        pid = attachments.pdf_chapter_id(chapter.content)
+        if pid:
+            info = self.store.image_info(pid)
+            if info and info[0] == attachments.PDF_MIME:
+                return pid
+        return None
+
+    def _showing_pdf(self) -> bool:
+        return self.content_stack.get_visible_child_name() == "pdf"
 
     def _index(self) -> int:
         return next((i for i, c in enumerate(self.chapters) if c.id == self.current_id), -1)
@@ -294,8 +321,13 @@ class BookPage(Adw.NavigationPage):
         self.content_title.set_subtitle(self.book.title)
         prev_t = self.chapters[idx - 1].title if idx > 0 else None
         next_t = self.chapters[idx + 1].title if idx + 1 < len(self.chapters) else None
-        self.reader.show(eyebrow, ch.title, ch.content, prev_t, next_t)
-        self.content_stack.set_visible_child_name("reader")
+        pid = self.pdf_of(ch)
+        if pid and self.pdf.load(pid, ch.title):
+            self.content_title.set_subtitle(f"{eyebrow} · PDF")
+            self.content_stack.set_visible_child_name("pdf")
+        else:
+            self.reader.show(eyebrow, ch.title, ch.content, prev_t, next_t)
+            self.content_stack.set_visible_child_name("reader")
         if self.split.get_collapsed():
             self.split.set_show_sidebar(False)
 

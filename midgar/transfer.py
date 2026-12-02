@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
+from . import attachments
 from .store import IMG_REF, Book, Chapter, Store
 
 MARKDOWN_EXTS = (".md", ".markdown", ".mdown", ".txt")
@@ -97,6 +98,9 @@ def import_markdown(store: Store, book_id: str, files: Iterable[tuple[str, bytes
     files = list(files)
     md_files = sorted((f for f in files if f[0].lower().endswith(MARKDOWN_EXTS)), key=lambda f: natural_key(f[0]))
     img_files = [f for f in files if (mimetypes.guess_type(f[0])[0] or "").startswith("image/")]
+    # PDFs (recognised by content, so exports from other apps named "<id>.bin" still match)
+    pdf_files = [f for f in files if not f[0].lower().endswith(MARKDOWN_EXTS) and f not in img_files
+                 and attachments.is_pdf(f[1])]
     result = ImportResult()
     if not md_files:
         result.errors.append("Pick at least one Markdown file.")
@@ -112,6 +116,10 @@ def import_markdown(store: Store, book_id: str, files: Iterable[tuple[str, bytes
             image_map[os.path.basename(name).lower()] = iid
         except Exception as err:  # noqa: BLE001 — one bad picture shouldn't stop the import
             result.errors.append(f"{os.path.basename(name)}: {err}")
+    for name, data in pdf_files:            # stored untouched — never re-encoded
+        iid = store.add_image(attachments.PDF_MIME, data)
+        session.add(iid)
+        image_map[os.path.basename(name).lower()] = iid
 
     for name, data in md_files:
         try:
@@ -127,6 +135,25 @@ def import_markdown(store: Store, book_id: str, files: Iterable[tuple[str, bytes
     return result
 
 
+def import_pdfs(store: Store, book_id: str, files: Iterable[tuple[str, bytes]],
+                title_of: Callable[[bytes, str], str | None] | None = None) -> ImportResult:
+    """Add each PDF as its own chapter, keeping the file byte-for-byte.
+
+    ``title_of(data, name)`` may supply a title (e.g. from the PDF's metadata); otherwise
+    the file name is used.
+    """
+    result = ImportResult()
+    for name, data in sorted(files, key=lambda f: natural_key(f[0])):
+        base = os.path.basename(name)
+        if not attachments.is_pdf(data):
+            result.errors.append(f"{base}: not a PDF")
+            continue
+        title = (title_of(data, base) if title_of else None) or attachments.title_from_filename(base)
+        iid = store.add_image(attachments.PDF_MIME, data)
+        result.chapters.append(store.create_chapter(book_id, title, attachments.embed(title, iid)))
+    return result
+
+
 # ── export ─────────────────────────────────────────────────────
 _UNSAFE = re.compile(r'[\x00-\x1f<>:"/\\|?*]+')
 
@@ -138,7 +165,7 @@ def safe_name(name: str, fallback: str) -> str:
 
 def _ext_for(mime: str) -> str:
     return {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp",
-            "image/svg+xml": ".svg"}.get(mime, mimetypes.guess_extension(mime) or ".bin")
+            "image/svg+xml": ".svg", attachments.PDF_MIME: ".pdf"}.get(mime, mimetypes.guess_extension(mime) or ".bin")
 
 
 def _front_matter(ch: Chapter) -> str:

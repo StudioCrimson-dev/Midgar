@@ -17,8 +17,9 @@ from .editor_page import EditorPage  # noqa: E402
 from .images import TextureCache, prepare_image  # noqa: E402
 from .library_page import LibraryPage  # noqa: E402
 from .store import LibraryError  # noqa: E402
-from .transfer import export_zip, import_markdown, import_zip, safe_name  # noqa: E402
-from .ui import (BACKUP_FILTER, MARKDOWN_FILTER, ZIP_FILTER, confirm, pick_files,  # noqa: E402
+from .pdf_view import PdfPage, document_title  # noqa: E402
+from .transfer import export_zip, import_markdown, import_pdfs, import_zip, safe_name  # noqa: E402
+from .ui import (BACKUP_FILTER, MARKDOWN_FILTER, PDF_FILTER, ZIP_FILTER, confirm, pick_files,  # noqa: E402
                  pick_save, plural, read_file)
 
 SHORTCUTS = [
@@ -26,11 +27,16 @@ SHORTCUTS = [
                  ("F10", "Main menu"), ("Ctrl+?", "Keyboard shortcuts")]),
     ("Reading", [("Alt+← / Alt+→", "Previous / next chapter"), ("Ctrl+E", "Edit chapter"),
                  ("Ctrl+Shift+N", "New chapter"), ("Ctrl+I", "Import Markdown"),
+                 ("Ctrl+Shift+I", "Import PDFs"),
                  ("Alt+↑ / Alt+↓", "Move chapter up / down"), ("Ctrl+= / Ctrl+-", "Text size"),
                  ("F9", "Toggle sidebar"), ("Delete", "Delete selected chapter")]),
     ("Writing", [("Ctrl+S", "Save"), ("Ctrl+P", "Toggle preview"), ("Ctrl+B / Ctrl+I", "Bold / italic"),
-                 ("Ctrl+K", "Insert link"), ("Ctrl+Shift+I", "Insert pictures"),
+                 ("Ctrl+K", "Insert link"), ("Ctrl+Shift+I", "Insert pictures or PDFs"),
                  ("Esc / Ctrl+W", "Close editor")]),
+    ("PDFs", [("Ctrl+F", "Find in PDF"), ("Enter / Shift+Enter", "Next / previous match"),
+              ("Ctrl+C", "Copy selected text"), ("Ctrl+= / Ctrl+-", "Zoom in / out"),
+              ("Ctrl+0", "Fit width"), ("Ctrl+scroll or pinch", "Zoom"),
+              ("Page Up / Page Down", "Scroll a screen"), ("Home / End", "First / last page")]),
 ]
 
 
@@ -161,6 +167,31 @@ class MainWindow(Adw.ApplicationWindow):
             self.toast(msg, timeout=6)
 
         pick_files(self, "Import Markdown", MARKDOWN_FILTER, chosen)
+
+    def import_pdfs(self, book_id: str):
+        def chosen(files):
+            res = import_pdfs(self.store, book_id, [read_file(f) for f in files], document_title)
+            if not res.chapters:
+                self.toast(res.errors[0] if res.errors else "Nothing was imported")
+                return
+            msg = f"Added {plural(len(res.chapters), 'PDF')}"
+            if res.errors:
+                msg += f" — {plural(len(res.errors), 'file')} skipped (not PDFs)"
+            page = self._book_page()
+            if page:
+                page.current_id = res.chapters[0].id
+                page.reload()
+            self.toast(msg, timeout=5)
+
+        pick_files(self, "Import PDFs", PDF_FILTER, chosen)
+
+    def open_pdf(self, attachment_id: str):
+        """Open a PDF embedded in a chapter in its own page (Back returns to the chapter)."""
+        page = PdfPage(self, attachment_id)
+        if page.ok:
+            self.nav.push(page)
+        else:
+            self.toast("That PDF couldn't be found in the library")
 
     def export_books(self, book_ids: list[str] | None, name: str):
         if not self.store.list_books():

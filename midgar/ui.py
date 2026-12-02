@@ -52,9 +52,13 @@ def _filters(*filters: Gtk.FileFilter) -> Gio.ListStore:
 
 
 IMAGE_FILTER = ("Images", [], ["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"])
-MARKDOWN_FILTER = ("Markdown and images",
-                   ["*.md", "*.markdown", "*.mdown", "*.txt", "*.MD"],
-                   ["text/markdown", "image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"])
+PDF_FILTER = ("PDF documents", ["*.pdf", "*.PDF"], ["application/pdf"])
+ATTACH_FILTER = ("Pictures and PDFs", ["*.pdf", "*.PDF"],
+                 ["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml", "application/pdf"])
+MARKDOWN_FILTER = ("Markdown, pictures and PDFs",
+                   ["*.md", "*.markdown", "*.mdown", "*.txt", "*.MD", "*.pdf", "*.PDF"],
+                   ["text/markdown", "image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml",
+                    "application/pdf"])
 BACKUP_FILTER = ("Midgar backups", ["*.midgar", "*.db"], [])
 ZIP_FILTER = ("Zip archives", ["*.zip"], ["application/zip"])
 

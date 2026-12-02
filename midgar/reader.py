@@ -21,6 +21,7 @@ gi.require_version("WebKit", "6.0")
 from gi.repository import Adw, Gdk, Gtk, WebKit  # noqa: E402
 
 from . import markdown  # noqa: E402
+from .attachments import PDF_MIME  # noqa: E402
 from .images import data_uri  # noqa: E402
 
 CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src 'none'"
@@ -67,6 +68,11 @@ th { font-weight: 700; }
 .img-note { display: inline-block; font-family: system-ui, sans-serif; font-size: .8rem; color: %(dim)s;
   border: 1px dashed %(rule)s; border-radius: 6px; padding: .3em .7em; }
 .empty { color: %(dim)s; font-style: italic; }
+a.embed { display: block; width: fit-content; max-width: 100%%; margin: 1.8em auto; padding: 14px 14px 10px;
+  border: 1px solid %(rule)s; border-radius: 12px; background: %(code)s; text-decoration: none; color: inherit; }
+a.embed img { margin: 0 auto 10px; max-height: 380px; border-radius: 3px; box-shadow: 0 1px 4px rgba(0,0,0,.28); }
+.embed-caption { display: block; text-align: center; font-family: system-ui, sans-serif; font-size: .82rem;
+  color: %(accent)s; }
 nav.pager { display: flex; justify-content: space-between; gap: 16px; margin-top: 4rem; padding-top: 1.4rem;
   border-top: 1px solid %(rule)s; font-family: system-ui, sans-serif; font-size: .9rem; }
 nav.pager a { text-decoration: none; display: flex; flex-direction: column; max-width: 48%%; }
@@ -98,10 +104,13 @@ def _harden(settings: WebKit.Settings) -> None:
 class ReaderView(Gtk.Box):
     """Renders Markdown. ``on_pager('prev'|'next')`` is called for in-page navigation links."""
 
-    def __init__(self, store, on_pager: Callable[[str], None] | None = None):
+    def __init__(self, store, on_pager: Callable[[str], None] | None = None,
+                 on_open_pdf: Callable[[str], None] | None = None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, vexpand=True, hexpand=True)
         self.store = store
         self.on_pager = on_pager
+        self.on_open_pdf = on_open_pdf
+        self._pdf_cards: dict[str, dict] = {}
         session = WebKit.NetworkSession.new_ephemeral()
         self.web = WebKit.WebView(network_session=session, vexpand=True, hexpand=True)
         _harden(self.web.get_settings())
@@ -116,9 +125,28 @@ class ReaderView(Gtk.Box):
         Adw.StyleManager.get_default().connect("notify::dark", lambda *_a: self.refresh())
 
     # ── rendering ────────────────────────────────────────────
-    def _resolve(self, image_id: str) -> str | None:
+    def _resolve(self, image_id: str):
         img = self.store.get_image(image_id)
-        return data_uri(*img) if img else None
+        if not img:
+            return None
+        if img[0] == PDF_MIME:
+            return self._pdf_card(image_id, img[1])
+        return data_uri(*img)
+
+    def _pdf_card(self, image_id: str, data: bytes) -> dict:
+        """A preview card for a PDF embedded in a chapter: first page, title, page count."""
+        if image_id not in self._pdf_cards:
+            from .pdf_view import PdfError, open_document, render_png
+            card = {"href": f"midgar-pdf:{image_id}", "src": None, "caption": "PDF — open"}
+            try:
+                doc = open_document(data)
+                n = doc.get_n_pages()
+                card["src"] = data_uri("image/png", render_png(doc.get_page(0), 480))
+                card["caption"] = f"{doc.get_title() or 'PDF'} · {n} page{'s' if n != 1 else ''} — open"
+            except PdfError:
+                card["caption"] = "PDF (password-protected or damaged) — open"
+            self._pdf_cards[image_id] = card
+        return self._pdf_cards[image_id]
 
     def show(self, eyebrow: str, title: str, body_md: str, prev_title: str | None = None,
              next_title: str | None = None) -> None:
@@ -180,6 +208,8 @@ class ReaderView(Gtk.Box):
         if action.get_navigation_type() == WebKit.NavigationType.LINK_CLICKED:
             if uri.startswith("midgar-nav:") and self.on_pager:
                 self.on_pager(uri.split(":", 1)[1])
+            elif uri.startswith("midgar-pdf:") and self.on_open_pdf:
+                self.on_open_pdf(uri.split(":", 1)[1])
             elif uri.split(":", 1)[0].lower() in ("http", "https", "mailto", "tel"):
                 Gtk.UriLauncher(uri=uri).launch(self.get_root(), None, None, None)
         return True
