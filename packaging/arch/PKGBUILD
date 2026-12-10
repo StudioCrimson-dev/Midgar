@@ -3,7 +3,7 @@
 # Builds Midgar from this source checkout:
 #   cd packaging/arch && makepkg -si
 pkgname=midgar
-pkgver=2.1.0
+pkgver=2.1.0  # updated automatically by pkgver() below
 pkgrel=1
 pkgdesc="A private, offline personal library for writing and reading your own books"
 arch=('any')
@@ -37,7 +37,25 @@ _appid=io.github.studiocrimson_dev.Midgar
 _python=/usr/bin/python
 _src="$startdir/../.."
 
+# The version is the app version from pyproject.toml plus the git commit,
+# e.g. 2.1.0.r17.gb0b8b31, so every new commit builds a newer package. With a
+# fixed version, makepkg -si would silently reinstall an old package file
+# that was already built, and pacman would report "up to date".
+pkgver() {
+  cd "$_src"
+  local base
+  base=$(sed -n 's/^version *= *"\(.*\)"/\1/p' pyproject.toml)
+  printf '%s.r%s.g%s' "$base" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
 prepare() {
+  # A development checkout can mark itself with an (untracked) .no-package
+  # file so it never builds or installs over the copy you actually use.
+  if [[ -e "$_src/.no-package" ]]; then
+    error "This checkout is marked as development-only (.no-package)."
+    plain "Run it from source instead: /usr/bin/python -m midgar"
+    return 1
+  fi
   rm -rf "$srcdir/$pkgname"
   mkdir -p "$srcdir/$pkgname"
   cp -r "$_src"/{midgar,data,tests,pyproject.toml,README.md,LICENSE} "$srcdir/$pkgname/"

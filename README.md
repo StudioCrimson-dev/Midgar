@@ -49,7 +49,7 @@ makepkg -si
 
 This builds a regular pacman package (`midgar`) from your checkout, runs the
 test-suite and installs the `midgar` command, desktop entry, icon and
-AppStream metadata. Remove it with `sudo pacman -R midgar`.
+AppStream metadata. To remove it, see [Uninstalling](#uninstalling).
 
 Runtime dependencies (installed automatically): `python`, `python-gobject`,
 `gtk4`, `libadwaita`, `webkitgtk-6.0`, `gtksourceview5`, `gdk-pixbuf2`,
@@ -81,6 +81,26 @@ No build step is needed during development:
 
 Run the tests with `/usr/bin/python -m pytest`.
 
+To test with a throw-away library instead of your real one:
+
+```bash
+MIDGAR_DATA_DIR=/tmp/midgar-test /usr/bin/python -m midgar
+```
+
+### Keeping a development checkout separate
+
+If you keep one clone for development and another for the copy you actually
+use, mark the development clone so it can never build or install a package
+over your installed app:
+
+```bash
+cd ~/Midgar-Development               # your development clone
+touch .no-package
+echo .no-package >> .git/info/exclude # keep the marker out of git
+```
+
+`makepkg` then stops with an error in that clone; run it from source instead.
+
 ## Updating
 
 Midgar never checks for updates by itself (it makes no network connections),
@@ -103,6 +123,11 @@ update — it lives in `~/.local/share/midgar`, separate from the app.
    makepkg -si --cleanbuild
    ```
 
+   The package version includes the git commit (for example
+   `2.1.0.r17.gb0b8b31`), so every update builds a newer package. If pacman
+   ever says Midgar is "up to date" when it isn't, an old package file was
+   reused: run `makepkg -sif` to force a rebuild.
+
 3. Restart Midgar if it was open.
 
 To check which version you have, open **About Midgar** in the main menu.
@@ -120,6 +145,24 @@ If you cloned before the rename, you can point your copy at the new address
 ```bash
 git remote set-url origin https://github.com/StudioCrimson-dev/Midgar.git
 ```
+
+## Uninstalling
+
+Remove the app (the `midgar` command, desktop entry, icon and metadata):
+
+```bash
+sudo pacman -R midgar
+```
+
+Your library is **not** removed — it stays in `~/.local/share/midgar`, so
+reinstalling later brings everything back. To delete your books for good,
+first make a backup if you might want them again (*Back Up Library…*), then:
+
+```bash
+rm -rf ~/.local/share/midgar          # or your $MIDGAR_DATA_DIR
+```
+
+Optionally delete the folder you cloned Midgar into (e.g. `rm -rf ~/Midgar`).
 
 ## PDFs
 
