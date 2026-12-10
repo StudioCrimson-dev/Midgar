@@ -3,7 +3,7 @@
 # Builds Midgar from this source checkout:
 #   cd packaging/arch && makepkg -si
 pkgname=midgar
-pkgver=2.1.0  # updated automatically by pkgver() below
+pkgver=2.1.0.r19.g3f364e0  # updated automatically by pkgver() below
 pkgrel=1
 pkgdesc="A private, offline personal library for writing and reading your own books"
 arch=('any')
