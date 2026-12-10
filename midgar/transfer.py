@@ -190,7 +190,8 @@ def _write_book(zf: zipfile.ZipFile, store: Store, book: Book, root: str) -> Non
         written[iid] = rel
         return rel
 
-    meta = {"title": book.title, "description": book.description, "cover": None, "chapters": []}
+    meta = {"title": book.title, "description": book.description, "cover": None,
+            "completed": book.completed, "tags": book.tags, "chapters": []}
     if book.cover_id:
         img = store.get_image(book.cover_id)
         if img:
@@ -266,6 +267,10 @@ def import_zip(store: Store, src: Path | str, prepare_image: PrepareImage) -> tu
                     cover_id = store.add_image(mime, blob)
             book = store.create_book(str(meta.get("title") or root or "Imported Book"),
                                      str(meta.get("description") or ""), cover_id)
+            if meta.get("completed") is True:
+                store.set_completed(book.id, True)
+            if isinstance(meta.get("tags"), list):
+                store.set_tags(book.id, [t for t in meta["tags"] if isinstance(t, str)])
             order = [c.get("file") for c in meta.get("chapters", []) if c.get("file")]
             member_files = [n for n in names if n.startswith(prefix) and n != prefix + "book.json"
                             and "/" not in n[len(prefix):].replace("images/", "", 1)]

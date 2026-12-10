@@ -21,12 +21,13 @@ import re
 import sqlite3
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Iterator
 
 APP_MARKER = "midgar"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+TAG_MAX = 40
 IMG_REF = re.compile(r"img:([A-Za-z0-9]+)")
 
 _SCHEMA = """
@@ -60,6 +61,12 @@ CREATE TABLE IF NOT EXISTS chapters (
     updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chapters_by_book ON chapters(book_id, position);
+CREATE TABLE IF NOT EXISTS book_tags (
+    book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    tag     TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY (book_id, tag)
+);
+CREATE INDEX IF NOT EXISTS book_tags_by_tag ON book_tags(tag);
 """
 
 
@@ -77,6 +84,8 @@ class Book:
     updated_at: float
     chapter_count: int = 0
     info_count: int = 0
+    completed: bool = False
+    tags: list[str] = field(default_factory=list)
 
     @property
     def regular_count(self) -> int:
@@ -110,6 +119,18 @@ def new_id() -> str:
 
 def image_refs(text: str | None) -> set[str]:
     return set(IMG_REF.findall(text or ""))
+
+
+def normalize_tags(tags: Iterable[str]) -> list[str]:
+    """Trim, collapse spaces, cap length and drop case-insensitive duplicates (first spelling wins)."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for t in tags:
+        t = re.sub(r"\s+", " ", str(t)).strip()[:TAG_MAX].strip()
+        if t and t.casefold() not in seen:
+            seen.add(t.casefold())
+            out.append(t)
+    return out
 
 
 def _now() -> float:
@@ -203,6 +224,10 @@ class Store:
             row = c.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
             if row and int(row["value"]) > SCHEMA_VERSION:
                 raise LibraryError("This library was created by a newer version of Midgar.")
+            # v1 → v2: books gain a "completed" flag (tags live in their own table above)
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(books)")}
+            if "completed" not in cols:
+                c.execute("ALTER TABLE books ADD COLUMN completed INTEGER NOT NULL DEFAULT 0")
             c.execute("INSERT OR REPLACE INTO meta VALUES ('app', ?)", (APP_MARKER,))
             c.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
 
@@ -219,14 +244,17 @@ class Store:
     _BOOK_SELECT = """
         SELECT b.*,
                (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id) AS chapter_count,
-               (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id AND c.is_info) AS info_count
+               (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id AND c.is_info) AS info_count,
+               (SELECT group_concat(tag, char(31)) FROM
+                   (SELECT tag FROM book_tags t WHERE t.book_id = b.id ORDER BY tag)) AS tag_list
         FROM books b
     """
 
     @staticmethod
     def _book(row: sqlite3.Row) -> Book:
         return Book(row["id"], row["title"], row["description"], row["cover_id"],
-                    row["position"], row["updated_at"], row["chapter_count"], row["info_count"])
+                    row["position"], row["updated_at"], row["chapter_count"], row["info_count"],
+                    bool(row["completed"]), row["tag_list"].split("\x1f") if row["tag_list"] else [])
 
     def list_books(self) -> list[Book]:
         rows = self._conn.execute(self._BOOK_SELECT + " ORDER BY b.position, b.created_at")
@@ -240,7 +268,8 @@ class Store:
         bid, now = new_id(), _now()
         with self.transaction() as c:
             pos = c.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM books").fetchone()[0]
-            c.execute("INSERT INTO books VALUES (?,?,?,?,?,?,?)",
+            c.execute("INSERT INTO books (id, title, description, cover_id, position, created_at, updated_at) "
+                      "VALUES (?,?,?,?,?,?,?)",
                       (bid, title.strip() or "Untitled Book", description.strip(), cover_id, pos, now, now))
         self.pending.discard(cover_id)
         return self.get_book(bid)
@@ -251,6 +280,22 @@ class Store:
                       (title.strip() or "Untitled Book", description.strip(), cover_id, _now(), book_id))
         self.pending.discard(cover_id)
         self.gc_images()
+
+    def set_completed(self, book_id: str, completed: bool) -> None:
+        with self.transaction() as c:
+            c.execute("UPDATE books SET completed=? WHERE id=?", (int(bool(completed)), book_id))
+
+    def set_tags(self, book_id: str, tags: Iterable[str]) -> None:
+        """Replace a book's tags with ``tags`` (normalised)."""
+        with self.transaction() as c:
+            c.execute("DELETE FROM book_tags WHERE book_id=?", (book_id,))
+            c.executemany("INSERT INTO book_tags (book_id, tag) VALUES (?, ?)",
+                          [(book_id, t) for t in normalize_tags(tags)])
+
+    def list_tags(self) -> list[str]:
+        """Every tag in use, once each (case-insensitively), alphabetical."""
+        return [r["tag"] for r in self._conn.execute(
+            "SELECT MIN(tag) AS tag FROM book_tags GROUP BY tag ORDER BY tag")]
 
     def delete_book(self, book_id: str) -> None:
         with self.transaction() as c:

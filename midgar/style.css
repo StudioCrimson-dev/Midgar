@@ -33,6 +33,20 @@ flowboxchild:focus-visible { outline: 2px solid @accent_color; outline-offset: 2
 
 .book-card .card-title { font-weight: 700; font-size: 14px; }
 .book-card .card-meta { font-size: 12px; }
+.book-card .card-tags { font-size: 11px; opacity: 0.7; }
+.completed-tick { color: @success_color; -gtk-icon-size: 14px; }
+
+.tag-bar { padding: 6px 24px 4px; }
+.tag-bar button.tag-filter { padding: 2px 12px; min-height: 26px; font-size: 13px; }
+.tag-chip {
+  padding: 0 2px 0 10px;
+  border-radius: 99px;
+  background-color: alpha(@accent_bg_color, 0.18);
+  color: @accent_color;
+  font-size: 13px;
+}
+.tag-chip button { min-width: 22px; min-height: 22px; padding: 0; }
+.tag-suggestion { padding: 2px 10px; min-height: 24px; border-radius: 99px; font-size: 12px; }
 
 .drop-before { box-shadow: inset 3px 0 0 @accent_color; }
 .drop-after  { box-shadow: inset -3px 0 0 @accent_color; }

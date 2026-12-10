@@ -142,3 +142,54 @@ def test_import_export_roundtrip(store, tmp_path):
     assert [c.title for c in store.list_chapters(books[0].id)] == ["01 one", "Two", "10 ten"]
     assert "img:" in store.list_chapters(books[0].id)[1].content
     assert r2.unmatched_images == 0
+
+
+def test_completed_and_tags(store, tmp_path):
+    a, b = store.create_book("A"), store.create_book("B")
+    assert not a.completed and a.tags == []
+    store.set_completed(a.id, True)
+    store.set_tags(a.id, ["  Sci  Fi ", "sci fi", "Done", "", "x" * 100])
+    got = store.get_book(a.id)
+    assert got.completed
+    assert got.tags == ["Done", "Sci Fi", "x" * 40]       # trimmed, de-duplicated, capped, sorted
+    store.set_tags(b.id, ["SCI FI", "Draft"])
+    # one entry per tag, case-insensitively ("Sci Fi" and "SCI FI" are the same tag)
+    assert [t.casefold() for t in store.list_tags()] == ["done", "draft", "sci fi", "x" * 40]
+    store.set_tags(a.id, [])
+    assert store.get_book(a.id).tags == []
+    store.delete_book(b.id)
+    assert store.list_tags() == []                          # cascade
+
+
+def test_completed_and_tags_survive_export_and_backup(store, tmp_path):
+    a = store.create_book("A")
+    store.set_completed(a.id, True)
+    store.set_tags(a.id, ["Poetry", "Mine"])
+    out = tmp_path / "e.zip"
+    export_zip(store, out)
+    books, _ = import_zip(store, out, passthrough)
+    assert books[0].completed and books[0].tags == ["Mine", "Poetry"]
+    backup = tmp_path / "b.midgar"
+    store.backup_to(backup)
+    store.set_tags(a.id, [])
+    store.restore_from(backup)
+    assert store.get_book(a.id).tags == ["Mine", "Poetry"]
+
+
+def test_v1_library_upgrades(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    s = Store(path)
+    s.create_book("Old")
+    s.close()
+    conn = sqlite3.connect(path)                       # turn it back into a v1 library
+    conn.executescript("CREATE TABLE b2 AS SELECT id, title, description, cover_id, position, created_at, "
+                       "updated_at FROM books; DROP TABLE books; ALTER TABLE b2 RENAME TO books; "
+                       "DROP TABLE book_tags; UPDATE meta SET value='1' WHERE key='schema_version';")
+    conn.close()
+    s = Store(path)
+    b = s.list_books()[0]
+    assert b.title == "Old" and not b.completed and b.tags == []
+    s.set_completed(b.id, True)
+    assert s.get_book(b.id).completed
+    s.close()

@@ -85,18 +85,32 @@ class BookCard(Gtk.Box):
         title = Gtk.Label(label=book.title, xalign=0, ellipsize=Pango.EllipsizeMode.END,
                           max_width_chars=16, tooltip_text=book.title)
         title.add_css_class("card-title")
+        title_row = Gtk.Box(spacing=5)
+        title_row.append(title)
+        if book.completed:
+            tick = Gtk.Image(icon_name="object-select-symbolic", tooltip_text="Completed",
+                             valign=Gtk.Align.CENTER)
+            tick.add_css_class("completed-tick")
+            tick.update_property([Gtk.AccessibleProperty.LABEL], ["Completed"])
+            title_row.append(tick)
         meta = Gtk.Label(label=counts_label(book.regular_count, book.info_count), xalign=0,
                          ellipsize=Pango.EllipsizeMode.END)
         meta.add_css_class("card-meta")
         meta.add_css_class("dim-label")
-        text.append(title)
+        text.append(title_row)
         text.append(meta)
+        if book.tags:
+            tags = Gtk.Label(label=" · ".join(book.tags), xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                             tooltip_text=", ".join(book.tags))
+            tags.add_css_class("card-tags")
+            text.append(tags)
         row.append(text)
 
         menu = Gio.Menu()
         s1 = Gio.Menu()
         s1.append("Open", "card.open")
         s1.append("Edit Details…", "card.edit")
+        s1.append("Completed", "card.completed")
         s1.append("Export as Markdown…", "card.export")
         s2 = Gio.Menu()
         s2.append("Move Earlier", "card.earlier")
@@ -124,6 +138,9 @@ class BookCard(Gtk.Box):
             act = Gio.SimpleAction(name=name)
             act.connect("activate", lambda _a, _p, cb=cb: cb())
             group.add_action(act)
+        done = Gio.SimpleAction.new_stateful("completed", None, GLib.Variant.new_boolean(book.completed))
+        done.connect("activate", lambda *_a: page.set_completed(book.id, not book.completed))
+        group.add_action(done)
         self.insert_action_group("card", group)
 
         # right-click / long-press → the same menu
@@ -184,6 +201,7 @@ class LibraryPage(Adw.NavigationPage):
         self.win = win
         self.store = win.store
         self.books = []
+        self.visible = []
 
         header = Adw.HeaderBar()
         self.window_title = Adw.WindowTitle(title="Midgar")
@@ -192,6 +210,14 @@ class LibraryPage(Adw.NavigationPage):
                              action_name="win.new-book", tooltip_text="New Book (Ctrl+N)")
         new_btn.add_css_class("suggested-action")
         header.pack_start(new_btn)
+        self.backup_content = Adw.ButtonContent(icon_name="document-save-symbolic", label="Back Up")
+        backup_btn = Gtk.Button(child=self.backup_content, action_name="win.backup",
+                                tooltip_text="Back Up Library…")
+        self.restore_content = Adw.ButtonContent(icon_name="document-revert-symbolic", label="Restore")
+        restore_btn = Gtk.Button(child=self.restore_content, action_name="win.restore",
+                                 tooltip_text="Restore from Backup…")
+        header.pack_start(backup_btn)
+        header.pack_start(restore_btn)
 
         main_menu = Gio.Menu()
         sec = Gio.Menu()
@@ -199,8 +225,6 @@ class LibraryPage(Adw.NavigationPage):
         sec.append("Export Library as Markdown…", "win.export-library")
         main_menu.append_section(None, sec)
         sec = Gio.Menu()
-        sec.append("Back Up Library…", "win.backup")
-        sec.append("Restore from Backup…", "win.restore")
         sec.append("Open Data Folder", "win.open-data-folder")
         main_menu.append_section(None, sec)
         sec = Gio.Menu()
@@ -224,6 +248,13 @@ class LibraryPage(Adw.NavigationPage):
                                       GObject.BindingFlags.BIDIRECTIONAL)
         self.search_bar.connect("notify::search-mode-enabled", lambda *_a: self.run_search())
 
+        # tag filter: one toggle per tag; a book must carry every selected tag to show
+        self.active_tags: set[str] = set()          # casefolded
+        self.tag_box = Gtk.Box(spacing=6)
+        self.tag_bar = Gtk.ScrolledWindow(child=self.tag_box, vscrollbar_policy=Gtk.PolicyType.NEVER,
+                                          hscrollbar_policy=Gtk.PolicyType.AUTOMATIC, visible=False)
+        self.tag_bar.add_css_class("tag-bar")
+
         # content states
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
         empty = Adw.StatusPage(icon_name="io.github.studiocrimson_dev.Midgar-symbolic",
@@ -242,6 +273,13 @@ class LibraryPage(Adw.NavigationPage):
                                 activate_on_single_click=True)
         self.flow.connect("child-activated", lambda _f, child: win.open_book(child.get_child().book.id))
         self.stack.add_named(Gtk.ScrolledWindow(child=self.flow, hscrollbar_policy=Gtk.PolicyType.NEVER), "grid")
+        no_match = Adw.StatusPage(icon_name="edit-find-symbolic", title="No Matching Books",
+                                  description="No book has all of the selected tags.")
+        clear_btn = Gtk.Button(label="Show All Books", halign=Gtk.Align.CENTER)
+        clear_btn.add_css_class("pill")
+        clear_btn.connect("clicked", lambda *_a: self.clear_tag_filter())
+        no_match.set_child(clear_btn)
+        self.stack.add_named(no_match, "no-match")
 
         self.results = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, valign=Gtk.Align.START)
         self.results.add_css_class("boxed-list")
@@ -259,24 +297,83 @@ class LibraryPage(Adw.NavigationPage):
         view = Adw.ToolbarView(content=self.stack)
         view.add_top_bar(header)
         view.add_top_bar(self.search_bar)
-        self.set_child(view)
+        view.add_top_bar(self.tag_bar)
+        bp_bin = Adw.BreakpointBin(child=view)
+        bp_bin.set_size_request(360, 300)
+        bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 640sp"))
+        bp.add_setter(self.backup_content, "label", "")   # icons only when narrow
+        bp.add_setter(self.restore_content, "label", "")
+        bp_bin.add_breakpoint(bp)
+        self.set_child(bp_bin)
         self.connect("showing", lambda *_a: self.reload())
         self.search_bar.set_key_capture_widget(self)
 
     # ── data ─────────────────────────────────────────────────
     def reload(self) -> None:
         self.books = self.store.list_books()
+        self._rebuild_tag_bar()
+        self.visible = [b for b in self.books
+                        if self.active_tags <= {t.casefold() for t in b.tags}]
         self.flow.remove_all()
-        for b in self.books:
+        for b in self.visible:
             self.flow.append(BookCard(self, b))
         n = len(self.books)
-        self.window_title.set_subtitle(plural(n, "book") if n else "")
+        if self.active_tags:
+            self.window_title.set_subtitle(f"{len(self.visible)} of {plural(n, 'book')}")
+        else:
+            self.window_title.set_subtitle(plural(n, "book") if n else "")
         self.run_search()
+
+    def _rebuild_tag_bar(self) -> None:
+        tags = self.store.list_tags()
+        self.active_tags &= {t.casefold() for t in tags}     # forget tags nobody uses any more
+        child = self.tag_box.get_first_child()
+        while child:
+            nxt = child.get_next_sibling()
+            self.tag_box.remove(child)
+            child = nxt
+        self.tag_bar.set_visible(bool(tags))
+        if not tags:
+            return
+        all_btn = Gtk.ToggleButton(label="All Books", active=not self.active_tags)
+        all_btn.connect("toggled", lambda b: self.clear_tag_filter() if b.get_active() else
+                        b.set_active(not self.active_tags))
+        self.tag_box.append(all_btn)
+        for t in tags:
+            btn = Gtk.ToggleButton(label=t, active=t.casefold() in self.active_tags,
+                                   tooltip_text=f"Show books tagged “{t}”")
+            btn.connect("toggled", lambda b, key=t.casefold(): self._toggle_tag(key, b.get_active()))
+            self.tag_box.append(btn)
+        for btn in self._tag_buttons():
+            btn.add_css_class("pill")
+            btn.add_css_class("tag-filter")
+
+    def _tag_buttons(self):
+        child = self.tag_box.get_first_child()
+        while child:
+            yield child
+            child = child.get_next_sibling()
+
+    def _toggle_tag(self, key: str, on: bool) -> None:
+        if on == (key in self.active_tags):
+            return
+        (self.active_tags.add if on else self.active_tags.discard)(key)
+        GLib.idle_add(self.reload)          # don't rebuild the bar from inside its own signal
+
+    def clear_tag_filter(self) -> None:
+        if self.active_tags:
+            self.active_tags.clear()
+            GLib.idle_add(self.reload)
+
+    def set_completed(self, book_id: str, completed: bool) -> None:
+        self.store.set_completed(book_id, completed)
+        GLib.idle_add(self.reload)          # the card is rebuilt; let its menu close first
 
     def run_search(self) -> None:
         q = self.search_entry.get_text().strip() if self.search_bar.get_search_mode() else ""
         if not q:
-            self.stack.set_visible_child_name("grid" if self.books else "empty")
+            self.stack.set_visible_child_name(
+                "grid" if self.visible else "no-match" if self.books else "empty")
             return
         hits = self.store.search(q)
         self.results.remove_all()
@@ -316,12 +413,12 @@ class LibraryPage(Adw.NavigationPage):
         self.reload()
 
     def move_book(self, book_id: str, delta: int) -> None:
-        ids = [b.id for b in self.books]
-        i = ids.index(book_id)
-        j = max(0, min(len(ids) - 1, i + delta))
-        if i != j:
-            ids.insert(j, ids.pop(i))
-            self._apply_order(ids)
+        # step past the next *visible* book, so it works the same while a tag filter is on
+        shown = [b.id for b in self.visible]
+        i = shown.index(book_id)
+        j = i + delta
+        if 0 <= j < len(shown):
+            self.drop_book(book_id, shown[j], after=delta > 0)
 
     def drop_book(self, dragged: str, target: str, after: bool) -> None:
         ids = [b.id for b in self.books]
