@@ -34,6 +34,7 @@ flowboxchild:focus-visible { outline: 2px solid @accent_color; outline-offset: 2
 .book-card .card-title { font-weight: 700; font-size: 14px; }
 .book-card .card-meta { font-size: 12px; }
 .book-card .card-tags { font-size: 11px; opacity: 0.7; }
+.section-heading { font-weight: 800; font-size: 15px; opacity: 0.85; }
 .completed-tick { color: @success_color; -gtk-icon-size: 14px; }
 
 .tag-bar { padding: 6px 24px 4px; }

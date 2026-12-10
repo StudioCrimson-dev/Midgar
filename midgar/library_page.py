@@ -127,6 +127,7 @@ class BookCard(Gtk.Box):
         self.append(row)
         self.set_size_request(COVER_W + 12, -1)
         self.set_halign(Gtk.Align.CENTER)
+        self.set_valign(Gtk.Align.START)     # line up covers when one card has a tags line and another doesn't
 
         group = Gio.SimpleActionGroup()
         for name, cb in (("open", lambda: page.win.open_book(book.id)),
@@ -266,13 +267,22 @@ class LibraryPage(Adw.NavigationPage):
         empty.set_child(empty_btn)
         self.stack.add_named(empty, "empty")
 
-        self.flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
-                                column_spacing=18, row_spacing=26, max_children_per_line=12,
-                                min_children_per_line=1, valign=Gtk.Align.START,
-                                margin_top=24, margin_bottom=36, margin_start=24, margin_end=24,
-                                activate_on_single_click=True)
-        self.flow.connect("child-activated", lambda _f, child: win.open_book(child.get_child().book.id))
-        self.stack.add_named(Gtk.ScrolledWindow(child=self.flow, hscrollbar_policy=Gtk.PolicyType.NEVER), "grid")
+        # In Progress / Completed: one grid each (headings only appear once anything is completed)
+        sections = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.START,
+                           margin_top=18, margin_bottom=36, margin_start=24, margin_end=24)
+        self.sections = {}
+        for key, label in (("progress", "In Progress"), ("completed", "Completed")):
+            heading = Gtk.Label(label=label, xalign=0)
+            heading.add_css_class("section-heading")
+            flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
+                               column_spacing=18, row_spacing=26, max_children_per_line=12,
+                               min_children_per_line=1, valign=Gtk.Align.START,
+                               margin_top=6, margin_bottom=18, activate_on_single_click=True)
+            flow.connect("child-activated", lambda _f, child: win.open_book(child.get_child().book.id))
+            sections.append(heading)
+            sections.append(flow)
+            self.sections[key] = (heading, flow)
+        self.stack.add_named(Gtk.ScrolledWindow(child=sections, hscrollbar_policy=Gtk.PolicyType.NEVER), "grid")
         no_match = Adw.StatusPage(icon_name="edit-find-symbolic", title="No Matching Books",
                                   description="No book has all of the selected tags.")
         clear_btn = Gtk.Button(label="Show All Books", halign=Gtk.Align.CENTER)
@@ -314,9 +324,17 @@ class LibraryPage(Adw.NavigationPage):
         self._rebuild_tag_bar()
         self.visible = [b for b in self.books
                         if self.active_tags <= {t.casefold() for t in b.tags}]
-        self.flow.remove_all()
-        for b in self.visible:
-            self.flow.append(BookCard(self, b))
+        groups = {"progress": [b for b in self.visible if not b.completed],
+                  "completed": [b for b in self.visible if b.completed]}
+        split = bool(groups["completed"])
+        for key, (heading, flow) in self.sections.items():
+            flow.remove_all()
+            for b in groups[key]:
+                flow.append(BookCard(self, b))
+            flow.set_visible(bool(groups[key]))
+            heading.set_visible(split and bool(groups[key]))
+            if split:
+                heading.set_label(f"{'In Progress' if key == 'progress' else 'Completed'} · {len(groups[key])}")
         n = len(self.books)
         if self.active_tags:
             self.window_title.set_subtitle(f"{len(self.visible)} of {plural(n, 'book')}")
@@ -413,8 +431,9 @@ class LibraryPage(Adw.NavigationPage):
         self.reload()
 
     def move_book(self, book_id: str, delta: int) -> None:
-        # step past the next *visible* book, so it works the same while a tag filter is on
-        shown = [b.id for b in self.visible]
+        # step past the next book *in the same section*, as shown (works while a tag filter is on)
+        book = next(b for b in self.visible if b.id == book_id)
+        shown = [b.id for b in self.visible if b.completed == book.completed]
         i = shown.index(book_id)
         j = i + delta
         if 0 <= j < len(shown):
