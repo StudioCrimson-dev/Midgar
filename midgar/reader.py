@@ -2,7 +2,10 @@
 
 Privacy hardening:
   * an *ephemeral* network session — no cookies, cache or storage on disk;
-  * JavaScript, plugins, WebGL/WebAudio, media and developer tools disabled;
+  * page scripts, plugins, WebGL/WebAudio, media and developer tools disabled.
+    The page itself can never run JavaScript (``enable-javascript-markup`` is
+    off and the CSP allows no scripts); only Midgar runs two one-line scripts
+    of its own, in an isolated world, to read and restore the scroll position;
   * a strict Content-Security-Policy that allows no network fetches at all
     (images are inlined as data: URIs from the local database);
   * every navigation is intercepted: links open in your browser only when you
@@ -18,11 +21,16 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("WebKit", "6.0")
-from gi.repository import Adw, Gdk, Gtk, WebKit  # noqa: E402
+from gi.repository import Adw, Gdk, GLib, Gtk, WebKit  # noqa: E402
 
 from . import markdown  # noqa: E402
 from .attachments import PDF_MIME  # noqa: E402
 from .images import data_uri  # noqa: E402
+
+# Reading position is kept as a fraction of the page height, so it survives text-size changes.
+_GET_POS = "(() => { const h = document.documentElement.scrollHeight; return h > 0 ? scrollY / h : 0; })()"
+_SET_POS = "scrollTo(0, %f * document.documentElement.scrollHeight); 0"
+_WORLD = "midgar"
 
 CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src 'none'"
 
@@ -88,7 +96,9 @@ FONT_FAMILIES = {
 
 def _harden(settings: WebKit.Settings) -> None:
     for prop, value in (
-        ("enable-javascript", False), ("enable-javascript-markup", False),
+        # "enable-javascript" only lets the app evaluate its own scripts (see module docstring);
+        # with markup scripts off, <script>, on* handlers and javascript: URLs never run.
+        ("enable-javascript", True), ("enable-javascript-markup", False),
         ("enable-developer-extras", False), ("enable-webgl", False), ("enable-webaudio", False),
         ("enable-media", False), ("enable-media-stream", False), ("enable-mediasource", False),
         ("enable-html5-local-storage", False), ("enable-html5-database", False),
@@ -117,8 +127,17 @@ class ReaderView(Gtk.Box):
         self.web.set_background_color(Gdk.RGBA(0, 0, 0, 0))
         self.web.connect("decide-policy", self._on_policy)
         self.web.connect("context-menu", lambda *_a: True)   # no "Inspect element"/"Open link" menu
+        self.web.connect("load-changed", self._on_load_changed)
         self.append(self.web)
         self._last: tuple | None = None
+        # reading position: tracked only for pages shown with a ``position_key``
+        self._key: str | None = None
+        self._gen = 0                 # bumped on every load, to drop answers about an older page
+        self._tracking = False        # True once the saved position has been restored
+        self._positions: dict[str, float] = {}
+        self._tick_id = 0
+        self.connect("map", lambda *_a: self._start_ticking())
+        self.connect("unmap", lambda *_a: self._stop_ticking())
         self.zoom = float(store.get_setting("reader.zoom", "1.0") or 1.0)
         self.family = store.get_setting("reader.font", "serif") or "serif"
         self.measure = store.get_setting("reader.measure", "38") or "38"
@@ -149,8 +168,12 @@ class ReaderView(Gtk.Box):
         return self._pdf_cards[image_id]
 
     def show(self, eyebrow: str, title: str, body_md: str, prev_title: str | None = None,
-             next_title: str | None = None) -> None:
-        self._last = (eyebrow, title, body_md, prev_title, next_title)
+             next_title: str | None = None, position_key: str | None = None) -> None:
+        """Render a chapter. With ``position_key``, the scroll position is remembered under that key
+        and restored the next time the same key is shown."""
+        self._last = (eyebrow, title, body_md, prev_title, next_title, position_key)
+        self._key, self._tracking = position_key, False
+        self._gen += 1
         body = markdown.render(body_md, self._resolve) if body_md.strip() else \
             '<p class="empty">This chapter is empty.</p>'
         pager = ""
@@ -181,6 +204,59 @@ class ReaderView(Gtk.Box):
     def refresh(self) -> None:
         if self._last:
             self.show(*self._last)
+
+    # ── reading position ─────────────────────────────────────
+    def _eval(self, script: str, on_value: Callable[[float], None] | None = None) -> None:
+        gen = self._gen
+
+        def done(web, res):
+            try:
+                value = web.evaluate_javascript_finish(res)
+            except GLib.Error:
+                return
+            if gen == self._gen and on_value is not None:   # still the same page
+                on_value(value.to_double())
+
+        self.web.evaluate_javascript(script, -1, _WORLD, None, None, done)
+
+    def _saved_position(self, key: str) -> float:
+        if key not in self._positions:
+            try:
+                self._positions[key] = float(self.store.get_setting("read." + key, "0") or 0)
+            except ValueError:
+                self._positions[key] = 0.0
+        return self._positions[key]
+
+    def _on_load_changed(self, _web, event):
+        if event != WebKit.LoadEvent.FINISHED or not self._key:
+            return
+        frac = self._saved_position(self._key)
+        if frac > 0:
+            self._eval(_SET_POS % frac, lambda _v: setattr(self, "_tracking", True))
+        else:
+            self._tracking = True
+
+    def _start_ticking(self):
+        if not self._tick_id:
+            self._tick_id = GLib.timeout_add(1000, self._tick)
+
+    def _stop_ticking(self):
+        if self._tick_id:
+            GLib.source_remove(self._tick_id)
+            self._tick_id = 0
+
+    def _tick(self) -> bool:
+        if self._key and self._tracking:
+            key = self._key
+
+            def got(frac: float):
+                frac = round(max(0.0, min(1.0, frac)), 4)
+                if self._positions.get(key) != frac:
+                    self._positions[key] = frac
+                    self.store.set_setting("read." + key, str(frac))
+
+            self._eval(_GET_POS, got)
+        return True
 
     # ── preferences ──────────────────────────────────────────
     def set_zoom(self, zoom: float) -> None:

@@ -11,8 +11,10 @@ gi.require_version("Adw", "1")
 gi.require_version("GtkSource", "5")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, GtkSource  # noqa: E402
 
+from .history_dialog import HistoryDialog, when  # noqa: E402
 from .images import prepare_image  # noqa: E402
 from .reader import ReaderView  # noqa: E402
+from .store import image_refs, word_count  # noqa: E402
 from . import attachments  # noqa: E402
 from .ui import ATTACH_FILTER, pick_files, plural, read_file, shortcut  # noqa: E402
 
@@ -24,6 +26,7 @@ class EditorPage(Adw.NavigationPage):
         self.book_id, self.chapter_id = book_id, chapter_id
         self.session_images: set[str] = set()
         self.dirty = False
+        self._restored = False      # an older version was restored and not yet saved
         self._loading = True
         self.book = self.store.get_book(book_id)
         chapter = self.store.get_chapter(chapter_id) if chapter_id else None
@@ -44,8 +47,13 @@ class EditorPage(Adw.NavigationPage):
         header.pack_end(self.save_btn)
 
         opts = Gio.Menu()
-        opts.append("Information Chapter", "editor.info")
-        opts.append("Monospace Font", "editor.mono")
+        s = Gio.Menu()
+        s.append("Information Chapter", "editor.info")
+        s.append("Monospace Font", "editor.mono")
+        opts.append_section(None, s)
+        s = Gio.Menu()
+        s.append("Version History…", "editor.history")
+        opts.append_section(None, s)
         header.pack_end(Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=opts,
                                        tooltip_text="Editor Options"))
 
@@ -134,6 +142,9 @@ class EditorPage(Adw.NavigationPage):
         mono = Gio.SimpleAction.new_stateful("mono", None, GLib.Variant.new_boolean(self.mono))
         mono.connect("activate", self._toggle_mono)
         group.add_action(mono)
+        self.history_action = Gio.SimpleAction(name="history", enabled=chapter is not None)
+        self.history_action.connect("activate", lambda *_a: self.show_history())
+        group.add_action(self.history_action)
         self.insert_action_group("editor", group)
 
         shortcut(self, "<Control>s", self.save)
@@ -228,7 +239,7 @@ class EditorPage(Adw.NavigationPage):
 
     def _update_status(self):
         text = self._text()
-        words = len(re.findall(r"[\w'’-]+", re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)))
+        words = word_count(text)
         self.count_label.set_label(f"{plural(words, 'word')}  ·  {plural(len(text), 'character')}")
         if self.dirty:
             self.state_label.set_markup('<span weight="bold" foreground="#e5a50a">●</span>  Unsaved changes')
@@ -378,6 +389,33 @@ class EditorPage(Adw.NavigationPage):
         self._insert_images([read_file(f) for f in files])
         return True
 
+    # ── history ──────────────────────────────────────────────
+    def show_history(self):
+        if not self.chapter_id:
+            return
+        HistoryDialog(self.store, self.chapter_id, self.title_entry.get_text().strip() or "Untitled Chapter",
+                      self._text(), self._restore_revision).present(self)
+
+    def _restore_revision(self, rev):
+        """Put an older version in the editor. It is an ordinary (undoable) edit until saved."""
+        # keep its pictures alive even if the history is cleared before saving
+        refs = image_refs(rev.content)
+        self.store.pending |= refs
+        self.session_images |= refs
+        self.title_entry.set_text(rev.title)
+        self.info_check.set_active(rev.is_info)
+        buf = self.buffer
+        buf.begin_user_action()
+        buf.delete(buf.get_start_iter(), buf.get_end_iter())
+        buf.insert(buf.get_start_iter(), rev.content)
+        buf.end_user_action()
+        buf.place_cursor(buf.get_start_iter())
+        self._restored = True
+        self._mark_dirty()
+        self._on_tab()
+        self.view.grab_focus()
+        self.win.toast(f"Restored the version from {when(rev.saved_at)} — save to keep it", timeout=5)
+
     # ── save / close ─────────────────────────────────────────
     def save(self, quiet: bool = False) -> bool:
         title = self.title_entry.get_text().strip() or "Untitled Chapter"
@@ -385,9 +423,12 @@ class EditorPage(Adw.NavigationPage):
         is_info = self.info_check.get_active()
         try:
             if self.chapter_id:
-                self.store.update_chapter(self.chapter_id, title, content, is_info)
+                self.store.update_chapter(self.chapter_id, title, content, is_info,
+                                          keep_revision=self._restored)
             else:
                 self.chapter_id = self.store.create_chapter(self.book_id, title, content, is_info).id
+                self.history_action.set_enabled(True)
+            self._restored = False
             # anything uploaded but no longer in the text is garbage now
             self.store.discard_pending(self.session_images)
             self.session_images.clear()

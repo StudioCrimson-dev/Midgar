@@ -193,3 +193,98 @@ def test_v1_library_upgrades(tmp_path):
     s.set_completed(b.id, True)
     assert s.get_book(b.id).completed
     s.close()
+
+
+# ── chapter history ──────────────────────────────────────────
+def _age(store, chapter_id, seconds):
+    """Pretend the chapter's current text was saved ``seconds`` ago."""
+    store._conn.execute("UPDATE chapters SET updated_at = updated_at - ? WHERE id=?", (seconds, chapter_id))
+
+
+def test_revision_kept_once_per_gap(store):
+    from midgar.store import REVISION_GAP
+    b = store.create_book("B")
+    ch = store.create_chapter(b.id, "One", "first draft")
+    store.update_chapter(ch.id, "One", "second draft", False)      # first save keeps the original
+    assert [r.content for r in store.list_revisions(ch.id)] == ["first draft"]
+    store.update_chapter(ch.id, "One", "third draft", False)       # within the gap: not kept
+    assert len(store.list_revisions(ch.id)) == 1
+    _age(store, ch.id, -REVISION_GAP)                              # ten minutes later…
+    store.update_chapter(ch.id, "One", "fourth draft", False)
+    assert [r.content for r in store.list_revisions(ch.id)] == ["third draft", "first draft"]
+
+
+def test_revision_on_big_change_and_force(store):
+    b = store.create_book("B")
+    ch = store.create_chapter(b.id, "One", "x" * 2000)
+    store.update_chapter(ch.id, "One", "x" * 2001, False)
+    store.update_chapter(ch.id, "One", "short", False)              # big cut: kept despite the gap
+    assert [len(r.content) for r in store.list_revisions(ch.id)] == [2001, 2000]
+    store.update_chapter(ch.id, "One", "shorter", False, keep_revision=True)
+    assert store.list_revisions(ch.id)[0].content == "short"
+    store.update_chapter(ch.id, "One", "shorter", False, keep_revision=True)   # unchanged: nothing new
+    assert len(store.list_revisions(ch.id)) == 3
+
+
+def test_no_revision_for_empty_or_unchanged(store):
+    b = store.create_book("B")
+    ch = store.create_chapter(b.id, "New")
+    store.update_chapter(ch.id, "New", "hello", False)
+    store.update_chapter(ch.id, "New", "hello", True)               # only the INFO flag changed
+    assert store.list_revisions(ch.id) == []
+
+
+def test_revisions_keep_pictures_and_cascade(store):
+    b = store.create_book("B")
+    iid = store.add_image("image/png", b"1")
+    ch = store.create_chapter(b.id, "c", f"![p](img:{iid})")
+    store.update_chapter(ch.id, "c", "picture removed", False)
+    assert store.get_image(iid)                  # an older version still shows it
+    store.clear_revisions(ch.id)
+    assert store.get_image(iid) is None
+    store.update_chapter(ch.id, "c", "again", True, keep_revision=True)
+    store.delete_chapter(ch.id)
+    assert store.stats()["revisions"] == 0
+
+
+def test_thin_revisions():
+    from midgar.store import thin_revisions
+    day = 86_400
+    now = 1_800_000_000.0
+    stamps = [(1, now - 60), (2, now - 120),                     # today: all kept
+              (3, now - 3 * day), (4, now - 3 * day - 60),        # same day: newest kept
+              (5, now - 100 * day), (6, now - 101 * day)]         # old: one per week (same ISO week or not)
+    keep = thin_revisions(stamps, now)
+    assert {1, 2, 3} <= keep and 4 not in keep and 5 in keep
+
+
+def test_migrates_v2_library(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    s = Store(path)
+    b = s.create_book("Old")
+    s.create_chapter(b.id, "c", "text")
+    s.close()
+    conn = sqlite3.connect(path)
+    conn.execute("DROP TABLE chapter_revisions")
+    conn.execute("UPDATE meta SET value='2' WHERE key='schema_version'")
+    conn.commit()
+    conn.close()
+    s = Store(path)
+    ch = s.list_chapters(b.id)[0]
+    s.update_chapter(ch.id, "c", "new text", False)
+    assert len(s.list_revisions(ch.id)) == 1
+    s.close()
+
+
+def test_reading_prefs_forgotten_with_chapter_and_book(store):
+    b = store.create_book("B")
+    one, two = store.create_chapter(b.id, "1"), store.create_chapter(b.id, "2")
+    store.set_setting("read." + one.id, "0.5")
+    store.set_setting("read." + two.id, "0.25")
+    store.set_setting("book.last." + b.id, two.id)
+    store.delete_chapter(one.id)
+    assert store.get_setting("read." + one.id) is None
+    store.delete_book(b.id)
+    assert store.get_setting("read." + two.id) is None
+    assert store.get_setting("book.last." + b.id) is None

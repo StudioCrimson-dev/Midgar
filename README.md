@@ -23,10 +23,19 @@ connections — ever.
 - **Reader** — a typeset reading view with chapter eyebrows, previous / next
   navigation, adjustable text size and a serif or sans typeface. It follows
   your light / dark preference.
+  Midgar remembers where you stopped: each book reopens at the chapter you
+  last read, scrolled to where you left it.
 - **Editor** — Markdown with syntax highlighting, a formatting toolbar,
   live **Write / Preview** switcher, word and character counts, and an
   unsaved-changes guard (you can't lose work by closing the editor or the
   window).
+- **Version history** — every chapter keeps its earlier versions. When you
+  save, the text you replaced is kept (at most one version every ten minutes,
+  plus one before any big change). Open *Version History…* from the editor's ⋮
+  menu to read an earlier version and **Restore** it; the restored text is an
+  ordinary edit until you save, so you can still undo it. Recent versions are
+  all kept; older ones are thinned to one per day, then one per week.
+  *Clear History…* deletes a chapter's earlier versions for good.
 - **Pictures** — paste, drag-and-drop or insert images. Large photos are
   downscaled automatically; pictures are stored inside the library and
   referenced from the text as `img:<id>`.

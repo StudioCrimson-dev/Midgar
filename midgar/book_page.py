@@ -73,7 +73,7 @@ class BookPage(Adw.NavigationPage):
         super().__init__(title="Book", tag=f"book-{book_id}")
         self.win, self.store, self.book_id = win, win.store, book_id
         self.chapters = []
-        self.current_id = chapter_id
+        self.current_id = chapter_id or self.store.get_setting("book.last." + book_id)
 
         # ── sidebar ──
         side_header = Adw.HeaderBar(show_end_title_buttons=False)
@@ -314,6 +314,8 @@ class BookPage(Adw.NavigationPage):
                 self.split.set_show_sidebar(True)
             return
         ch = self.chapters[idx]
+        if self.store.get_setting("book.last." + self.book_id) != ch.id:
+            self.store.set_setting("book.last." + self.book_id, ch.id)
         self.list.select_row(self.list.get_row_at_index(idx))
         number = sum(1 for c in self.chapters[: idx + 1] if not c.is_info)
         eyebrow = "Information" if ch.is_info else f"Chapter {number}"
@@ -326,7 +328,7 @@ class BookPage(Adw.NavigationPage):
             self.content_title.set_subtitle(f"{eyebrow} · PDF")
             self.content_stack.set_visible_child_name("pdf")
         else:
-            self.reader.show(eyebrow, ch.title, ch.content, prev_t, next_t)
+            self.reader.show(eyebrow, ch.title, ch.content, prev_t, next_t, position_key=ch.id)
             self.content_stack.set_visible_child_name("reader")
         if self.split.get_collapsed():
             self.split.set_show_sidebar(False)

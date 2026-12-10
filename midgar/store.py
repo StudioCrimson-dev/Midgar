@@ -26,9 +26,15 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 APP_MARKER = "midgar"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 TAG_MAX = 40
 IMG_REF = re.compile(r"img:([A-Za-z0-9]+)")
+WORD = re.compile(r"[\w'’-]+")
+
+# Chapter history: a save keeps the text it replaces as a revision when the
+# newest revision is at least this old, or when the save changes a lot.
+REVISION_GAP = 10 * 60          # seconds
+REVISION_BIG_CHANGE = 500       # characters added or removed (or 20 % of the chapter)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -67,6 +73,15 @@ CREATE TABLE IF NOT EXISTS book_tags (
     PRIMARY KEY (book_id, tag)
 );
 CREATE INDEX IF NOT EXISTS book_tags_by_tag ON book_tags(tag);
+CREATE TABLE IF NOT EXISTS chapter_revisions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+    title      TEXT NOT NULL,
+    content    TEXT NOT NULL,
+    is_info    INTEGER NOT NULL DEFAULT 0,
+    saved_at   REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS revisions_by_chapter ON chapter_revisions(chapter_id, saved_at);
 """
 
 
@@ -104,6 +119,17 @@ class Chapter:
 
 
 @dataclass
+class Revision:
+    """An earlier saved state of a chapter. ``saved_at`` is when that text was saved."""
+    id: int
+    chapter_id: str
+    title: str
+    content: str
+    is_info: bool
+    saved_at: float
+
+
+@dataclass
 class SearchHit:
     kind: str            # "book" or "chapter"
     book_id: str
@@ -119,6 +145,37 @@ def new_id() -> str:
 
 def image_refs(text: str | None) -> set[str]:
     return set(IMG_REF.findall(text or ""))
+
+
+def word_count(text: str | None) -> int:
+    """Words in Markdown text, not counting picture / PDF embeds."""
+    return len(WORD.findall(re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text or "")))
+
+
+def _big_change(old: str, new: str) -> bool:
+    diff = abs(len(new) - len(old))
+    return diff >= REVISION_BIG_CHANGE or (len(old) >= 200 and diff >= 0.2 * len(old))
+
+
+def thin_revisions(stamps: list[tuple[int, float]], now: float) -> set[int]:
+    """Which revisions to keep, given ``(id, saved_at)`` pairs.
+
+    Everything from the last 24 hours; then the newest of each day for 30
+    days; then the newest of each week.
+    """
+    keep: set[int] = set()
+    seen: set[tuple] = set()
+    for rid, at in sorted(stamps, key=lambda r: r[1], reverse=True):
+        age = now - at
+        if age < 86_400:
+            keep.add(rid)
+            continue
+        day = _dt.date.fromtimestamp(at)
+        bucket = ("d", day) if age < 30 * 86_400 else ("w",) + tuple(day.isocalendar()[:2])
+        if bucket not in seen:
+            seen.add(bucket)
+            keep.add(rid)
+    return keep
 
 
 def normalize_tags(tags: Iterable[str]) -> list[str]:
@@ -228,6 +285,8 @@ class Store:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(books)")}
             if "completed" not in cols:
                 c.execute("ALTER TABLE books ADD COLUMN completed INTEGER NOT NULL DEFAULT 0")
+            # v2 → v3: chapter_revisions (created above). The version bump matters: an older
+            # Midgar would garbage-collect pictures that only revisions still refer to.
             c.execute("INSERT OR REPLACE INTO meta VALUES ('app', ?)", (APP_MARKER,))
             c.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
 
@@ -299,6 +358,9 @@ class Store:
 
     def delete_book(self, book_id: str) -> None:
         with self.transaction() as c:
+            for row in c.execute("SELECT id FROM chapters WHERE book_id=?", (book_id,)).fetchall():
+                c.execute("DELETE FROM meta WHERE key=?", ("pref.read." + row["id"],))
+            c.execute("DELETE FROM meta WHERE key=?", ("pref.book.last." + book_id,))
             c.execute("DELETE FROM books WHERE id=?", (book_id,))
         self.gc_images()
 
@@ -333,18 +395,59 @@ class Store:
         self.pending -= image_refs(content)
         return self.get_chapter(cid)
 
-    def update_chapter(self, chapter_id: str, title: str, content: str, is_info: bool) -> None:
+    def update_chapter(self, chapter_id: str, title: str, content: str, is_info: bool,
+                       keep_revision: bool = False) -> None:
+        """Save a chapter. The text it replaces may be kept as a revision (see ``REVISION_GAP``);
+        ``keep_revision`` always keeps it, e.g. when saving a restored older version."""
         now = _now()
+        title = title.strip() or "Untitled Chapter"
         with self.transaction() as c:
+            self._keep_revision(c, chapter_id, title, content, keep_revision, now)
             c.execute("UPDATE chapters SET title=?, content=?, is_info=?, updated_at=? WHERE id=?",
-                      (title.strip() or "Untitled Chapter", content, int(is_info), now, chapter_id))
+                      (title, content, int(is_info), now, chapter_id))
             c.execute("UPDATE books SET updated_at=? WHERE id=(SELECT book_id FROM chapters WHERE id=?)",
                       (now, chapter_id))
         self.pending -= image_refs(content)
         self.gc_images()
 
+    def _keep_revision(self, c: sqlite3.Connection, chapter_id: str, title: str, content: str,
+                       force: bool, now: float) -> None:
+        old = c.execute("SELECT title, content, is_info, updated_at FROM chapters WHERE id=?",
+                        (chapter_id,)).fetchone()
+        if old is None or (old["title"] == title and old["content"] == content):
+            return
+        if not old["content"].strip():
+            return                      # nothing worth going back to
+        last = c.execute("SELECT title, content, saved_at FROM chapter_revisions WHERE chapter_id=? "
+                         "ORDER BY saved_at DESC, id DESC LIMIT 1", (chapter_id,)).fetchone()
+        if last and last["title"] == old["title"] and last["content"] == old["content"]:
+            return                      # already kept
+        due = last is None or old["updated_at"] - last["saved_at"] >= REVISION_GAP
+        if not (force or due or _big_change(old["content"], content)):
+            return
+        c.execute("INSERT INTO chapter_revisions (chapter_id, title, content, is_info, saved_at) "
+                  "VALUES (?,?,?,?,?)", (chapter_id, old["title"], old["content"], old["is_info"],
+                                         old["updated_at"]))
+        stamps = [(r["id"], r["saved_at"]) for r in c.execute(
+            "SELECT id, saved_at FROM chapter_revisions WHERE chapter_id=?", (chapter_id,))]
+        keep = thin_revisions(stamps, now)
+        c.executemany("DELETE FROM chapter_revisions WHERE id=?", [(i,) for i, _ in stamps if i not in keep])
+
+    def list_revisions(self, chapter_id: str) -> list[Revision]:
+        """A chapter's earlier versions, newest first."""
+        rows = self._conn.execute("SELECT * FROM chapter_revisions WHERE chapter_id=? "
+                                  "ORDER BY saved_at DESC, id DESC", (chapter_id,))
+        return [Revision(r["id"], r["chapter_id"], r["title"], r["content"], bool(r["is_info"]),
+                         r["saved_at"]) for r in rows]
+
+    def clear_revisions(self, chapter_id: str) -> None:
+        with self.transaction() as c:
+            c.execute("DELETE FROM chapter_revisions WHERE chapter_id=?", (chapter_id,))
+        self.gc_images()
+
     def delete_chapter(self, chapter_id: str) -> None:
         with self.transaction() as c:
+            c.execute("DELETE FROM meta WHERE key=?", ("pref.read." + chapter_id,))
             c.execute("DELETE FROM chapters WHERE id=?", (chapter_id,))
         self.gc_images()
 
@@ -376,9 +479,9 @@ class Store:
         self.gc_images()
 
     def gc_images(self) -> int:
-        """Delete images no saved chapter or cover refers to. Returns count removed."""
+        """Delete images no saved chapter, revision or cover refers to. Returns count removed."""
         keep = set(self.pending)
-        for row in self._conn.execute("SELECT content FROM chapters"):
+        for row in self._conn.execute("SELECT content FROM chapters UNION ALL SELECT content FROM chapter_revisions"):
             keep |= image_refs(row["content"])
         for row in self._conn.execute("SELECT cover_id FROM books WHERE cover_id IS NOT NULL"):
             keep.add(row["cover_id"])
@@ -500,5 +603,6 @@ class Store:
             "books": c.execute("SELECT COUNT(*) FROM books").fetchone()[0],
             "chapters": c.execute("SELECT COUNT(*) FROM chapters").fetchone()[0],
             "images": c.execute("SELECT COUNT(*) FROM images").fetchone()[0],
+            "revisions": c.execute("SELECT COUNT(*) FROM chapter_revisions").fetchone()[0],
             "bytes": self.path.stat().st_size if self.path.exists() else 0,
         }
