@@ -82,6 +82,15 @@ Recommended optional packages:
   (mise, pyenv, asdf, conda — Omarchy sets up mise by default) instead of
   Arch's. The current PKGBUILD always uses `/usr/bin/python`; `git pull` and
   run `makepkg -si` again. To run from source, use `/usr/bin/python -m midgar`.
+- **`git pull` says "cannot pull with rebase: You have unstaged changes"** —
+  an older PKGBUILD rewrote its own version line on every build. The current
+  one doesn't, but a clone built with the old one still has that change. It
+  is safe to throw away (it is only the version number); do it once:
+
+  ```bash
+  git checkout -- packaging/arch/PKGBUILD
+  git pull
+  ```
 
 ### Running from source
 
