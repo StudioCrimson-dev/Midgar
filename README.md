@@ -32,7 +32,10 @@ connections — ever.
 - **Version history** — every chapter keeps its earlier versions. When you
   save, the text you replaced is kept (at most one version every ten minutes,
   plus one before any big change). Open *Version History…* from the editor's ⋮
-  menu to read an earlier version and **Restore** it; the restored text is an
+  menu to see **what changed**, like a diff on GitHub: removed lines in red,
+  added lines in green, with the changed words highlighted, compared with
+  the text now or with the version before. Switch to *Preview* to read an
+  earlier version as a page, and **Restore** it; the restored text is an
   ordinary edit until you save, so you can still undo it. Recent versions are
   all kept; older ones are thinned to one per day, then one per week.
   *Clear History…* deletes a chapter's earlier versions for good.

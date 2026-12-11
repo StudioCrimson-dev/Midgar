@@ -35,9 +35,9 @@ _WORLD = "midgar"
 CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src 'none'"
 
 _LIGHT = dict(fg="#1f1f24", dim="#5e5c64", rule="#deddda", accent="#1c71d8", code="#f1f0ee",
-              quote="#3d3846", sel="#c0d8f5")
+              quote="#3d3846", sel="#c0d8f5", plus="#1a7f37", minus="#cf222e")
 _DARK = dict(fg="#e8e6e3", dim="#9a9996", rule="#3a3a40", accent="#78aeed", code="#2a2a30",
-             quote="#c0bfbc", sel="#264b78")
+             quote="#c0bfbc", sel="#264b78", plus="#3fb950", minus="#f85149")
 
 _CSS = """
 :root { color-scheme: %(scheme)s; }
@@ -85,6 +85,31 @@ nav.pager { display: flex; justify-content: space-between; gap: 16px; margin-top
   border-top: 1px solid %(rule)s; font-family: system-ui, sans-serif; font-size: .9rem; }
 nav.pager a { text-decoration: none; display: flex; flex-direction: column; max-width: 48%%; }
 nav.pager a.next { margin-left: auto; text-align: right; }
+/* diffs (version history) */
+body.diffdoc { padding: 20px 20px 64px; }
+main.wide { max-width: 62em; }
+.diff-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px 16px;
+  font-family: system-ui, sans-serif; font-size: .82rem; margin: 0 0 12px; }
+.diff-labels { color: %(dim)s; } .arrow { color: %(dim)s; padding: 0 .2em; }
+.diff-stats span { font-weight: 700; margin-left: .9em; font-variant-numeric: tabular-nums; }
+.diff-stats .plus { color: %(plus)s; } .diff-stats .minus { color: %(minus)s; } .diff-stats .same { color: %(dim)s; }
+.diff-title { font-family: system-ui, sans-serif; font-size: .85rem; margin: 0 0 12px; }
+.diff-title del { color: %(minus)s; } .diff-title ins { color: %(plus)s; text-decoration: none; }
+table.diff { width: 100%%; table-layout: fixed; font-family: system-ui, sans-serif;
+  font-size: .8rem; line-height: 1.55; border: 1px solid %(rule)s; border-radius: 8px; overflow: hidden;
+  border-spacing: 0; border-collapse: separate; }
+table.diff td { padding: 1px 8px; vertical-align: top; border: 0; }
+table.diff col.ln { width: 3.4em; } table.diff col.sign { width: 1.4em; }
+table.diff td.ln { width: 3.2em; text-align: right; color: %(dim)s; font-variant-numeric: tabular-nums;
+  font-size: .72rem; padding-top: 3px; user-select: none; -webkit-user-select: none; }
+table.diff td.sign { width: 1em; padding: 1px 2px; text-align: center; user-select: none; -webkit-user-select: none; }
+table.diff td.code { white-space: pre-wrap; overflow-wrap: anywhere; }
+tr.add td { background: rgba(46, 160, 67, .15); } tr.add td.ln { background: rgba(46, 160, 67, .25); }
+tr.del td { background: rgba(248, 81, 73, .13); } tr.del td.ln { background: rgba(248, 81, 73, .22); }
+tr.add td.sign { color: %(plus)s; } tr.del td.sign { color: %(minus)s; }
+tr.add ins { background: rgba(46, 160, 67, .42); text-decoration: none; border-radius: 3px; }
+tr.del del { background: rgba(248, 81, 73, .42); text-decoration: none; border-radius: 3px; }
+tr.gap td { background: %(code)s; color: %(dim)s; font-size: .74rem; text-align: center; padding: 4px; }
 nav.pager small { color: %(dim)s; font-size: .72rem; text-transform: uppercase; letter-spacing: .1em; }
 """
 
@@ -171,7 +196,7 @@ class ReaderView(Gtk.Box):
              next_title: str | None = None, position_key: str | None = None) -> None:
         """Render a chapter. With ``position_key``, the scroll position is remembered under that key
         and restored the next time the same key is shown."""
-        self._last = (eyebrow, title, body_md, prev_title, next_title, position_key)
+        self._last = (self.show, (eyebrow, title, body_md, prev_title, next_title, position_key))
         self._key, self._tracking = position_key, False
         self._gen += 1
         body = markdown.render(body_md, self._resolve) if body_md.strip() else \
@@ -184,6 +209,17 @@ class ReaderView(Gtk.Box):
             if next_title:
                 pager += f'<a class="next" href="midgar-nav:next"><small>Next</small>{markdown.esc(next_title)}</a>'
             pager += "</nav>"
+        self._load(f'<main><p class="eyebrow">{markdown.esc(eyebrow)}</p>'
+                   f'<h1 class="chapter-title">{markdown.esc(title)}</h1>{body}{pager}</main>')
+
+    def show_html(self, fragment: str) -> None:
+        """Show trusted, already-escaped HTML (e.g. a diff) in a wide layout."""
+        self._last = (self.show_html, (fragment,))
+        self._key, self._tracking = None, False
+        self._gen += 1
+        self._load(f'<main class="wide">{fragment}</main>', body_class="diffdoc")
+
+    def _load(self, main_html: str, body_class: str = "") -> None:
         dark = Adw.StyleManager.get_default().get_dark()
         palette = dict(_DARK if dark else _LIGHT)
         try:   # follow the system accent colour where libadwaita exposes it (1.6+)
@@ -195,15 +231,13 @@ class ReaderView(Gtk.Box):
                           family=FONT_FAMILIES.get(self.family, FONT_FAMILIES["serif"]), measure=self.measure)
         html = (f'<!doctype html><html><head><meta charset="utf-8">'
                 f'<meta http-equiv="Content-Security-Policy" content="{CSP}">'
-                f"<style>{css}</style></head><body><main>"
-                f'<p class="eyebrow">{markdown.esc(eyebrow)}</p>'
-                f'<h1 class="chapter-title">{markdown.esc(title)}</h1>'
-                f"{body}{pager}</main></body></html>")
+                f'<style>{css}</style></head><body class="{body_class}">{main_html}</body></html>')
         self.web.load_html(html, "about:blank")
 
     def refresh(self) -> None:
         if self._last:
-            self.show(*self._last)
+            fn, args = self._last
+            fn(*args)
 
     # ── reading position ─────────────────────────────────────
     def _eval(self, script: str, on_value: Callable[[float], None] | None = None) -> None:

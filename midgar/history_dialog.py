@@ -1,4 +1,4 @@
-"""Chapter history: browse earlier saved versions of a chapter and bring one back."""
+"""Chapter history: browse earlier saved versions of a chapter, see what changed, bring one back."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gtk  # noqa: E402
 
+from . import textdiff  # noqa: E402
 from .reader import ReaderView  # noqa: E402
 from .store import Revision, word_count  # noqa: E402
 from .ui import confirm, plural  # noqa: E402
@@ -48,8 +49,9 @@ class HistoryDialog(Adw.Dialog):
         super().__init__(title="Version History", content_width=940, content_height=660)
         self.set_size_request(360, 320)       # needed for the narrow-width breakpoint
         self.store, self.chapter_id, self.on_restore = store, chapter_id, on_restore
-        self.current_title = current_title
+        self.current_title, self.current_text = current_title, current_text
         self.current_words = word_count(current_text)
+        self._diffs: dict[tuple[int, int], str] = {}
         self.revisions: list[Revision] = []
         self.selected: Revision | None = None
 
@@ -85,12 +87,31 @@ class HistoryDialog(Adw.Dialog):
         self.content_title = Adw.WindowTitle(title="Preview")
         header = Adw.HeaderBar(title_widget=self.content_title)
         header.pack_start(self.restore_btn)
+        # Changes (a diff, like GitHub) or Preview (the version typeset); compared with now or the one before
+        self.view_toggle = Adw.ToggleGroup(valign=Gtk.Align.CENTER)
+        self.view_toggle.add_css_class("round")
+        for name, label, tip in (("changes", "Changes", "What was added and deleted"),
+                                 ("preview", "Preview", "This version as it reads")):
+            self.view_toggle.add(Adw.Toggle(name=name, label=label, tooltip=tip))
+        self.view_toggle.set_active_name(store.get_setting("history.view", "changes") or "changes")
+        self.view_toggle.connect("notify::active-name", lambda *_a: self._view_changed())
+        self.compare = Gtk.DropDown.new_from_strings(["Compared with Now", "Compared with Previous Version"])
+        self.compare.set_tooltip_text("Now: what restoring would change. Previous version: what that save changed.")
+        self.compare.set_valign(Gtk.Align.CENTER)
+        self.compare.set_selected(1 if store.get_setting("history.compare") == "previous" else 0)
+        self.compare.connect("notify::selected", lambda *_a: self._compare_changed())
+        bar = Gtk.Box(spacing=8, margin_start=10, margin_end=10, margin_top=4, margin_bottom=6)
+        bar.append(self.view_toggle)
+        bar.append(Gtk.Box(hexpand=True))
+        bar.append(self.compare)
+
         self.content_stack = Gtk.Stack()
         self.content_stack.add_named(self.preview, "preview")
         self.content_stack.add_named(Adw.StatusPage(icon_name="document-open-recent-symbolic",
                                                     title="Nothing to Show"), "none")
         content = Adw.ToolbarView(content=self.content_stack)
         content.add_top_bar(header)
+        content.add_top_bar(bar)
 
         self.split = Adw.NavigationSplitView(
             sidebar=Adw.NavigationPage(child=side, title="Versions"),
@@ -134,8 +155,43 @@ class HistoryDialog(Adw.Dialog):
         rev = self.selected
         self.content_title.set_title(when(rev.saved_at))
         self.content_title.set_subtitle(rev.title)
-        self.preview.show("Saved " + when(rev.saved_at), rev.title, rev.content)
+        self._render()
+
+    def _view_changed(self):
+        self.store.set_setting("history.view", self.view_toggle.get_active_name() or "changes")
+        self._render()
+
+    def _compare_changed(self):
+        self.store.set_setting("history.compare", "previous" if self.compare.get_selected() == 1 else "now")
+        self._render()
+
+    def _render(self):
+        rev = self.selected
+        changes = self.view_toggle.get_active_name() != "preview"
+        self.compare.set_visible(changes)
+        if rev is None:
+            return
+        if changes:
+            self.preview.show_html(self._diff_html(rev, self.compare.get_selected()))
+        else:
+            self.preview.show("Saved " + when(rev.saved_at), rev.title, rev.content)
         self.content_stack.set_visible_child_name("preview")
+
+    def _diff_html(self, rev: Revision, mode: int) -> str:
+        key = (rev.id, mode)
+        if key not in self._diffs:
+            if mode == 0:       # this version → the text in the editor now
+                old_t, old, old_label = rev.title, rev.content, when(rev.saved_at)
+                new_t, new, new_label = self.current_title, self.current_text, "Now"
+            else:               # the version before → this version
+                i = self.revisions.index(rev)
+                prev = self.revisions[i + 1] if i + 1 < len(self.revisions) else None
+                old_t, old = (prev.title, prev.content) if prev else (rev.title, "")
+                old_label = when(prev.saved_at) if prev else "Nothing earlier kept"
+                new_t, new, new_label = rev.title, rev.content, when(rev.saved_at)
+            self._diffs[key] = textdiff.to_html(textdiff.diff(old, new), old_label, new_label,
+                                                (old_t, new_t) if old_t != new_t else None)
+        return self._diffs[key]
 
     def _restore(self):
         if self.selected is not None:
@@ -146,6 +202,7 @@ class HistoryDialog(Adw.Dialog):
     def _clear(self):
         def go():
             self.store.clear_revisions(self.chapter_id)
+            self._diffs.clear()
             self._reload()
 
         confirm(self, "Clear History?",
