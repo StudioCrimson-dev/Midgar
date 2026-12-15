@@ -288,3 +288,54 @@ def test_reading_prefs_forgotten_with_chapter_and_book(store):
     store.delete_book(b.id)
     assert store.get_setting("read." + two.id) is None
     assert store.get_setting("book.last." + b.id) is None
+
+
+# ── crash recovery ───────────────────────────────────────────
+def test_draft_survives_restart_with_pictures(tmp_path):
+    path = tmp_path / "library.db"
+    s = Store(path)
+    ch = s.create_chapter(s.create_book("B").id, "One", "saved")
+    iid = s.add_image("image/png", b"1")
+    s.save_draft(ch.id, "One", f"unsaved ![p](img:{iid})", False)
+    s.close()                                   # nothing saved or discarded: a crash
+    s = Store(path)
+    s.gc_images()                               # what startup does; "pending" is empty now
+    d = s.list_drafts()[0]
+    assert d.content.startswith("unsaved") and d.book_id == ch.book_id
+    assert s.get_image(iid) and s.get_chapter(ch.id).content == "saved"
+    s.update_chapter(ch.id, d.title, d.content, d.is_info, keep_revision=True)
+    assert s.list_drafts() == [] and s.get_image(iid)
+    assert s.list_revisions(ch.id)[0].content == "saved"
+    s.close()
+
+
+def test_discard_draft_removes_pictures_and_placeholder(store):
+    b = store.create_book("B")
+    ch, tmp = store.create_chapter(b.id, "One", "saved"), store.create_chapter(b.id, "")
+    iid = store.add_image("image/png", b"1")
+    store.save_draft(ch.id, "One", f"![p](img:{iid})", False)
+    store.save_draft(tmp.id, "", "text before a title", False, placeholder=True)
+    store.pending.clear()
+    store.discard_draft(ch.id)
+    store.discard_draft(tmp.id)
+    assert store.get_image(iid) is None
+    assert [c.content for c in store.list_chapters(b.id)] == ["saved"]
+
+
+def test_drafts_go_with_their_chapter(store):
+    b = store.create_book("B")
+    ch = store.create_chapter(b.id, "One")
+    store.save_draft(ch.id, "One", "x", False)
+    store.delete_book(b.id)
+    assert store._conn.execute("SELECT COUNT(*) FROM drafts").fetchone()[0] == 0
+
+
+def test_version_is_the_same_everywhere():
+    import re
+    import tomllib
+    from pathlib import Path
+    from midgar import VERSION
+    root = Path(__file__).parent.parent
+    assert tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"] == VERSION
+    metainfo = next((root / "data").glob("*.metainfo.xml")).read_text()
+    assert re.search(r'<release version="([^"]+)"', metainfo)[1] == VERSION

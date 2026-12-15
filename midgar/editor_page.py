@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 
 import gi
 
@@ -18,6 +19,11 @@ from .store import image_refs, word_count  # noqa: E402
 from . import attachments  # noqa: E402
 from .ui import ATTACH_FILTER, pick_files, plural, read_file, shortcut  # noqa: E402
 
+# Crash recovery: unsaved text is copied to a draft once typing pauses this
+# long, or at least this often while it doesn't (seconds).
+DRAFT_PAUSE = 2
+DRAFT_MAX_WAIT = 10
+
 
 class EditorPage(Adw.NavigationPage):
     def __init__(self, win, book_id: str, chapter_id: str | None):
@@ -28,12 +34,22 @@ class EditorPage(Adw.NavigationPage):
         self.dirty = False
         self._restored = False      # an older version was restored and not yet saved
         self._loading = True
+        self._closing = False       # leaving, or asking whether to
+        self._left = False          # gone for good: nothing may be saved any more
+        self._placeholder = False   # the chapter exists only to hold a draft; never saved or named
+        self._recovered = False     # started from a draft left by a crash, not yet saved
+        self._draft_timer = 0
+        self._last_change = self._first_change = 0.0
+        self._draft_failed = False
         self.book = self.store.get_book(book_id)
         chapter = self.store.get_chapter(chapter_id) if chapter_id else None
+        draft = self.store.get_draft(chapter_id) if chapter_id else None
+        source = draft or chapter       # unsaved text left by a crash wins over the saved chapter
 
         # ── header ──
         header = Adw.HeaderBar(show_back_button=False)
-        back = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Close Editor (Esc)")
+        back = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Close Editor (Esc)",
+                          focus_on_click=False)     # leaving the title would save a new chapter
         back.connect("clicked", lambda *_a: self.request_close())
         header.pack_start(back)
 
@@ -60,9 +76,12 @@ class EditorPage(Adw.NavigationPage):
         # ── write tab ──
         self.title_entry = Gtk.Text(placeholder_text="Chapter title", hexpand=True)
         self.title_entry.add_css_class("editor-title")
-        self.title_entry.set_text(chapter.title if chapter else "")
+        self.title_entry.set_text(source.title if source else "")
         self.title_entry.connect("changed", lambda *_a: self._mark_dirty())
         self.title_entry.connect("activate", lambda *_a: self.view.grab_focus())
+        title_focus = Gtk.EventControllerFocus()
+        title_focus.connect("leave", lambda *_a: GLib.idle_add(self._title_written))
+        self.title_entry.add_controller(title_focus)
 
         self.buffer = GtkSource.Buffer()
         lang = GtkSource.LanguageManager.get_default().get_language("markdown")
@@ -71,7 +90,7 @@ class EditorPage(Adw.NavigationPage):
         self.buffer.set_highlight_matching_brackets(False)
         self._sync_scheme()
         Adw.StyleManager.get_default().connect("notify::dark", lambda *_a: self._sync_scheme())
-        self.buffer.set_text(chapter.content if chapter else "")
+        self.buffer.set_text(source.content if source else "")
         self.buffer.set_modified(False)
         self.buffer.connect("changed", lambda *_a: (self._mark_dirty(), self._update_status()))
 
@@ -94,7 +113,7 @@ class EditorPage(Adw.NavigationPage):
         self.info_check = Gtk.CheckButton(label="Information chapter",
                                           tooltip_text="Notes, glossaries, worldbuilding — listed and counted "
                                                        "separately from story chapters")
-        self.info_check.set_active(bool(chapter and chapter.is_info))
+        self.info_check.set_active(bool(source and source.is_info))
         self.info_check.connect("toggled", lambda *_a: self._mark_dirty())
         info_clamp = Adw.Clamp(maximum_size=780, tightening_threshold=600, child=self.info_check,
                                margin_start=20, margin_end=24, margin_bottom=4)
@@ -158,6 +177,10 @@ class EditorPage(Adw.NavigationPage):
             "write" if self.view_stack.get_visible_child_name() == "preview" else "preview"))
 
         self._loading = False
+        if draft:
+            self._placeholder, self._recovered, self.dirty = draft.placeholder, True, True
+            self._hold_images(draft.content)
+            self.win.toast(f"Recovered unsaved changes from {when(draft.saved_at)} — save to keep them", timeout=6)
         self._update_status()
         self._update_title()
         GLib.idle_add(self._initial_focus, chapter is None)
@@ -229,6 +252,59 @@ class EditorPage(Adw.NavigationPage):
             self.dirty = True
             self._update_title()
         self._update_status()
+        self._last_change = time.monotonic()
+        if not self._draft_timer:
+            self._first_change = self._last_change
+            self._draft_timer = GLib.timeout_add(500, self._draft_tick)
+
+    # ── crash recovery ───────────────────────────────────────
+    def _draft_tick(self) -> bool:
+        now = time.monotonic()
+        if now - self._last_change < DRAFT_PAUSE and now - self._first_change < DRAFT_MAX_WAIT:
+            return True
+        self._draft_timer = 0
+        self._keep_draft()
+        return False
+
+    def _stop_draft_timer(self):
+        if self._draft_timer:
+            GLib.source_remove(self._draft_timer)
+            self._draft_timer = 0
+
+    def _keep_draft(self):
+        """Copy the unsaved text to the library's drafts, where it survives a crash."""
+        if not self.dirty:
+            return
+        title, content, is_info = self.title_entry.get_text(), self._text(), self.info_check.get_active()
+        try:
+            if not self.chapter_id:
+                if not content.strip():
+                    return              # a title alone is saved as soon as it is written
+                # text before a title: give the draft an (empty) chapter to belong to
+                self.chapter_id = self.store.create_chapter(self.book_id, "", "", is_info).id
+                self._placeholder = True
+            self.store.save_draft(self.chapter_id, title, content, is_info, self._placeholder)
+            self._draft_failed = False
+        except Exception as err:  # noqa: BLE001 — keep writing; a normal save may still work
+            if not self._draft_failed:
+                self._draft_failed = True
+                self.win.toast(f"Couldn't keep a recovery copy: {err}")
+
+    def _title_written(self) -> bool:
+        """A new chapter is saved as soon as its title is written, so it exists in the library."""
+        new = not self.chapter_id or (self._placeholder and not self._recovered)
+        title = self.title_entry.get_text().strip()
+        # focus also "leaves" when the whole window loses it; the title isn't finished then
+        if new and title and not self._closing and self.win.get_focus() is not self.title_entry:
+            if self.save(quiet=True):
+                self.win.toast(f"Chapter “{title}” created")
+        return False
+
+    def _hold_images(self, content: str):
+        """Keep the pictures in ``content`` for this session, even if nothing saved refers to them."""
+        refs = image_refs(content)
+        self.store.pending |= refs
+        self.session_images |= refs
 
     def _update_title(self):
         name = self.title_entry.get_text().strip() or ("New Chapter" if not self.chapter_id else "Untitled Chapter")
@@ -348,6 +424,7 @@ class EditorPage(Adw.NavigationPage):
             buf.begin_user_action()
             buf.insert_at_cursor(lead + "\n\n".join(refs) + "\n")
             buf.end_user_action()
+            self._keep_draft()          # right away: pictures nothing refers to are removed at startup
         if failed:
             self.win.toast(f"{plural(failed, 'file')} couldn't be read as a picture or PDF")
 
@@ -399,9 +476,7 @@ class EditorPage(Adw.NavigationPage):
     def _restore_revision(self, rev):
         """Put an older version in the editor. It is an ordinary (undoable) edit until saved."""
         # keep its pictures alive even if the history is cleared before saving
-        refs = image_refs(rev.content)
-        self.store.pending |= refs
-        self.session_images |= refs
+        self._hold_images(rev.content)
         self.title_entry.set_text(rev.title)
         self.info_check.set_active(rev.is_info)
         buf = self.buffer
@@ -424,11 +499,12 @@ class EditorPage(Adw.NavigationPage):
         try:
             if self.chapter_id:
                 self.store.update_chapter(self.chapter_id, title, content, is_info,
-                                          keep_revision=self._restored)
+                                          keep_revision=self._restored or self._recovered)
             else:
                 self.chapter_id = self.store.create_chapter(self.book_id, title, content, is_info).id
-                self.history_action.set_enabled(True)
-            self._restored = False
+            self.history_action.set_enabled(True)
+            self._restored = self._recovered = self._placeholder = False
+            self._stop_draft_timer()
             # anything uploaded but no longer in the text is garbage now
             self.store.discard_pending(self.session_images)
             self.session_images.clear()
@@ -443,13 +519,22 @@ class EditorPage(Adw.NavigationPage):
         return True
 
     def discard(self):
+        self._stop_draft_timer()
+        if self.chapter_id:
+            placeholder = self._placeholder
+            self.store.discard_draft(self.chapter_id)
+            if placeholder:             # its chapter is gone too
+                self.chapter_id, self._placeholder = None, False
         self.store.discard_pending(self.session_images)
         self.session_images.clear()
         self.dirty = False
 
     def request_close(self, then=None):
         """Leave the editor, asking first if there are unsaved changes."""
+        self._closing = True
+
         def leave():
+            self._left = True
             self.win.close_editor(self.chapter_id)
             if then:
                 then()
@@ -474,6 +559,8 @@ class EditorPage(Adw.NavigationPage):
             elif r == "discard":
                 self.discard()
                 leave()
+            else:                       # cancelled, or the save failed: carry on editing
+                self._closing = self._left
 
         dlg.connect("response", on_response)
         dlg.present(self)

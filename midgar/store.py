@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 APP_MARKER = "midgar"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 TAG_MAX = 40
 IMG_REF = re.compile(r"img:([A-Za-z0-9]+)")
 WORD = re.compile(r"[\w'’-]+")
@@ -82,6 +82,14 @@ CREATE TABLE IF NOT EXISTS chapter_revisions (
     saved_at   REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS revisions_by_chapter ON chapter_revisions(chapter_id, saved_at);
+CREATE TABLE IF NOT EXISTS drafts (
+    chapter_id  TEXT PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,
+    title       TEXT NOT NULL,
+    content     TEXT NOT NULL,
+    is_info     INTEGER NOT NULL DEFAULT 0,
+    placeholder INTEGER NOT NULL DEFAULT 0,
+    saved_at    REAL NOT NULL
+);
 """
 
 
@@ -126,6 +134,19 @@ class Revision:
     title: str
     content: str
     is_info: bool
+    saved_at: float
+
+
+@dataclass
+class Draft:
+    """Unsaved editor text, kept so a crash can't lose it. Saving or discarding removes it, so
+    one that is still there when no editor is open was left behind by a crash."""
+    chapter_id: str
+    book_id: str
+    title: str
+    content: str
+    is_info: bool
+    placeholder: bool    # the chapter was only created to hold this draft; discarding removes it
     saved_at: float
 
 
@@ -287,6 +308,7 @@ class Store:
                 c.execute("ALTER TABLE books ADD COLUMN completed INTEGER NOT NULL DEFAULT 0")
             # v2 → v3: chapter_revisions (created above). The version bump matters: an older
             # Midgar would garbage-collect pictures that only revisions still refer to.
+            # v3 → v4: drafts (created above); bumped for the same reason.
             c.execute("INSERT OR REPLACE INTO meta VALUES ('app', ?)", (APP_MARKER,))
             c.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
 
@@ -405,6 +427,7 @@ class Store:
             self._keep_revision(c, chapter_id, title, content, keep_revision, now)
             c.execute("UPDATE chapters SET title=?, content=?, is_info=?, updated_at=? WHERE id=?",
                       (title, content, int(is_info), now, chapter_id))
+            c.execute("DELETE FROM drafts WHERE chapter_id=?", (chapter_id,))    # saved: no longer needed
             c.execute("UPDATE books SET updated_at=? WHERE id=(SELECT book_id FROM chapters WHERE id=?)",
                       (now, chapter_id))
         self.pending -= image_refs(content)
@@ -445,6 +468,34 @@ class Store:
             c.execute("DELETE FROM chapter_revisions WHERE chapter_id=?", (chapter_id,))
         self.gc_images()
 
+    # ── drafts (crash recovery) ────────────────────────────────
+    def save_draft(self, chapter_id: str, title: str, content: str, is_info: bool,
+                   placeholder: bool = False) -> None:
+        """Keep the editor's unsaved text. The chapter itself is not touched."""
+        with self.transaction() as c:
+            c.execute("INSERT OR REPLACE INTO drafts VALUES (?,?,?,?,?,?)",
+                      (chapter_id, title, content, int(is_info), int(placeholder), _now()))
+
+    def list_drafts(self) -> list[Draft]:
+        """Every draft, newest first."""
+        rows = self._conn.execute("SELECT d.*, c.book_id FROM drafts d JOIN chapters c ON c.id = d.chapter_id "
+                                  "ORDER BY d.saved_at DESC")
+        return [Draft(r["chapter_id"], r["book_id"], r["title"], r["content"], bool(r["is_info"]),
+                      bool(r["placeholder"]), r["saved_at"]) for r in rows]
+
+    def get_draft(self, chapter_id: str) -> Draft | None:
+        return next((d for d in self.list_drafts() if d.chapter_id == chapter_id), None)
+
+    def discard_draft(self, chapter_id: str) -> None:
+        """Drop a draft, its unused pictures, and its chapter if that only existed to hold it."""
+        draft = self.get_draft(chapter_id)
+        if draft and draft.placeholder:
+            self.delete_chapter(chapter_id)
+            return
+        with self.transaction() as c:
+            c.execute("DELETE FROM drafts WHERE chapter_id=?", (chapter_id,))
+        self.gc_images()
+
     def delete_chapter(self, chapter_id: str) -> None:
         with self.transaction() as c:
             c.execute("DELETE FROM meta WHERE key=?", ("pref.read." + chapter_id,))
@@ -479,9 +530,11 @@ class Store:
         self.gc_images()
 
     def gc_images(self) -> int:
-        """Delete images no saved chapter, revision or cover refers to. Returns count removed."""
+        """Delete images no chapter, revision, draft or cover refers to. Returns count removed."""
         keep = set(self.pending)
-        for row in self._conn.execute("SELECT content FROM chapters UNION ALL SELECT content FROM chapter_revisions"):
+        for row in self._conn.execute("SELECT content FROM chapters UNION ALL "
+                                      "SELECT content FROM chapter_revisions UNION ALL "
+                                      "SELECT content FROM drafts"):
             keep |= image_refs(row["content"])
         for row in self._conn.execute("SELECT cover_id FROM books WHERE cover_id IS NOT NULL"):
             keep.add(row["cover_id"])

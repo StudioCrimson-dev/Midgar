@@ -23,6 +23,18 @@
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="3.0.0" date="2026-12-15">
+      <description>
+        <p>Your writing is much harder to lose, and your library is easier to organise.</p>
+        <ul>
+          <li>Crash recovery: unsaved text and pictures are kept and offered back the next time you start Midgar.</li>
+          <li>Version history: see what changed in a chapter and restore an earlier version.</li>
+          <li>Tags and a Completed mark for books, with filtering in the library.</li>
+          <li>Books reopen at the chapter and place where you stopped reading.</li>
+          <li>New chapters are saved as soon as you write their title.</li>
+        </ul>
+      </description>
+    </release>
     <release version="2.1.0" date="2026-12-02">
       <description>
         <p>PDFs: add PDFs to your books and read them in a built-in viewer, kept exactly as they are —

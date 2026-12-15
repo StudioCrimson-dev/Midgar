@@ -29,6 +29,11 @@ connections — ever.
   live **Write / Preview** switcher, word and character counts, and an
   unsaved-changes guard (you can't lose work by closing the editor or the
   window).
+- **Crash recovery** — while you write, unsaved text and pictures are copied
+  to a recovery draft every few seconds. If Midgar or your computer goes down,
+  the library offers the draft back at the next start: **Open** it as unsaved
+  changes, or **Discard** it. The saved chapter is never changed until you
+  save. New chapters are saved as soon as you write their title.
 - **Version history** — every chapter keeps its earlier versions. When you
   save, the text you replaced is kept (at most one version every ten minutes,
   plus one before any big change). Open *Version History…* from the editor's ⋮
@@ -145,7 +150,7 @@ update — it lives in `~/.local/share/midgar`, separate from the app.
    ```
 
    The package version includes the git commit (for example
-   `2.1.0.r17.gb0b8b31`), so every update builds a newer package. If pacman
+   `3.0.0.r25.g1a2b3c4`), so every update builds a newer package. If pacman
    ever says Midgar is "up to date" when it isn't, an old package file was
    reused: run `makepkg -sif` to force a rebuild.
 

@@ -37,6 +37,8 @@ flowboxchild:focus-visible { outline: 2px solid @accent_color; outline-offset: 2
 .section-heading { font-weight: 800; font-size: 15px; opacity: 0.85; }
 .completed-tick { color: @success_color; -gtk-icon-size: 14px; }
 
+.recovery-bar { padding: 8px 12px 8px 18px; background-color: alpha(@warning_bg_color, 0.22); }
+
 .tag-bar { padding: 6px 24px 4px; }
 .tag-bar button.tag-filter { padding: 2px 12px; min-height: 26px; font-size: 13px; }
 .tag-chip {

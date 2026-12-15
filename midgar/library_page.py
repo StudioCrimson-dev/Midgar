@@ -10,7 +10,7 @@ gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango  # noqa: E402
 
-from .ui import counts_label, plural  # noqa: E402
+from .ui import confirm, counts_label, plural  # noqa: E402
 
 COVER_W, COVER_H = 156, 234
 
@@ -304,8 +304,22 @@ class LibraryPage(Adw.NavigationPage):
         self.stack.add_named(Adw.StatusPage(icon_name="edit-find-symbolic", title="No Results",
                                             description="Try a different word or phrase."), "no-results")
 
+        # unsaved text left behind by a crash (see Store.list_drafts)
+        self.draft = None
+        self.recovery_label = Gtk.Label(xalign=0, hexpand=True, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+        drop_btn = Gtk.Button(label="Discard…", valign=Gtk.Align.CENTER)
+        drop_btn.connect("clicked", lambda *_a: self._discard_draft())
+        open_btn = Gtk.Button(label="Open", valign=Gtk.Align.CENTER)
+        open_btn.add_css_class("suggested-action")
+        open_btn.connect("clicked", lambda *_a: self._open_draft())
+        self.recovery_bar = Gtk.Box(spacing=8, visible=False)
+        self.recovery_bar.add_css_class("recovery-bar")
+        for w in (self.recovery_label, drop_btn, open_btn):
+            self.recovery_bar.append(w)
+
         view = Adw.ToolbarView(content=self.stack)
         view.add_top_bar(header)
+        view.add_top_bar(self.recovery_bar)
         view.add_top_bar(self.search_bar)
         view.add_top_bar(self.tag_bar)
         bp_bin = Adw.BreakpointBin(child=view)
@@ -321,6 +335,7 @@ class LibraryPage(Adw.NavigationPage):
     # ── data ─────────────────────────────────────────────────
     def reload(self) -> None:
         self.books = self.store.list_books()
+        self._refresh_recovery()
         self._rebuild_tag_bar()
         self.visible = [b for b in self.books
                         if self.active_tags <= {t.casefold() for t in b.tags}]
@@ -341,6 +356,38 @@ class LibraryPage(Adw.NavigationPage):
         else:
             self.window_title.set_subtitle(plural(n, "book") if n else "")
         self.run_search()
+
+    def _refresh_recovery(self) -> None:
+        drafts = self.store.list_drafts()
+        self.draft = drafts[0] if drafts else None
+        self.recovery_bar.set_visible(bool(drafts))
+        if drafts:
+            more = f" ({len(drafts) - 1} more after this)" if len(drafts) > 1 else ""
+            self.recovery_label.set_label(
+                f"Unsaved changes to “{self._draft_name()}” were recovered.{more}")
+
+    def _draft_name(self) -> str:
+        return self.draft.title.strip() or "Untitled Chapter"
+
+    def _open_draft(self) -> None:
+        if self.draft:
+            d = self.draft
+            self.win.open_book(d.book_id, d.chapter_id)
+            self.win.open_editor(d.book_id, d.chapter_id)
+
+    def _discard_draft(self) -> None:
+        if not self.draft:
+            return
+        d = self.draft
+
+        def go():
+            self.store.discard_draft(d.chapter_id)
+            self.reload()
+
+        confirm(self, "Discard Recovered Changes?",
+                f"The unsaved text of “{self._draft_name()}” will be deleted permanently. " +
+                ("It was never saved." if d.placeholder else "The last saved version is not changed."),
+                "Discard", go)
 
     def _rebuild_tag_bar(self) -> None:
         tags = self.store.list_tags()

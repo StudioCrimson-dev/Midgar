@@ -6,7 +6,7 @@ pkgname=midgar
 _src="$startdir/../.."
 
 # The version is the app version from pyproject.toml plus the git commit,
-# e.g. 2.1.0.r17.gb0b8b31, so every new commit builds a newer package. With a
+# e.g. 3.0.0.r25.g1a2b3c4, so every new commit builds a newer package. With a
 # fixed version, makepkg -si would silently reinstall an old package file
 # that was already built, and pacman would report "up to date".
 #
