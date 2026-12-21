@@ -11,10 +11,13 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
+from . import paths  # noqa: E402
+from .canvas_backup import EXTENSION, CanvasBackupError, existing, export_canvases, read_backup, restore_canvases  # noqa: E402
 from .canvas_view import CanvasView, draw_thumbnail, _accent  # noqa: E402
 from .images import prepare_image  # noqa: E402
 from .store import word_count  # noqa: E402
-from .ui import IMAGE_FILTER, confirm, pick_files, plural, read_file, shortcut  # noqa: E402
+from .transfer import safe_name  # noqa: E402
+from .ui import CANVAS_BACKUP_FILTER, IMAGE_FILTER, confirm, pick_files, pick_save, plural, read_file, shortcut  # noqa: E402
 
 THUMB_W, THUMB_H = 236, 160
 CHAPTER_W, CHAPTER_H = 260, 180
@@ -28,6 +31,29 @@ def edited(ts: float) -> str:
     if days == 1:
         return "edited yesterday"
     return f"edited {t.day} {t:%b}" + ("" if t.year == dt.date.today().year else f" {t.year}")
+
+
+def canvases_label(n: int) -> str:
+    return "1 canvas" if n == 1 else f"{n} canvases"
+
+
+def back_up(win, canvas_ids: list[str] | None, name: str):
+    """Ask where to save a canvas backup (all canvases, or ``canvas_ids``), then write it."""
+    stamp = dt.date.today().isoformat()
+
+    def chosen(f: Gio.File):
+        try:
+            n = export_canvases(win.store, f.get_path(), canvas_ids)
+        except Exception as err:  # noqa: BLE001
+            win.toast(f"Backup failed: {err}")
+            return
+        win.toast(f"{canvases_label(n).capitalize()} backed up to {f.get_basename()}")
+
+    if not win.store.list_canvases():
+        win.toast("There are no canvases to back up yet")
+        return
+    pick_save(win, "Back Up Canvases" if canvas_ids is None else "Back Up Canvas",
+              f"{safe_name(name, 'Canvases')} {stamp}{EXTENSION}", CANVAS_BACKUP_FILTER, chosen)
 
 
 def ask_name(parent: Gtk.Widget, heading: str, initial: str, action: str, done: Callable[[str], None]):
@@ -83,6 +109,7 @@ class CanvasTile(Gtk.Box):
         s = Gio.Menu()
         s.append("Open", "tile.open")
         s.append("Rename…", "tile.rename")
+        s.append("Back Up This Canvas…", "tile.backup")
         menu.append_section(None, s)
         s = Gio.Menu()
         s.append("Delete Canvas…", "tile.delete")
@@ -100,6 +127,7 @@ class CanvasTile(Gtk.Box):
         group = Gio.SimpleActionGroup()
         for name, cb in (("open", lambda: page.win.open_canvas(canvas.id)),
                          ("rename", lambda: page.rename(canvas)),
+                         ("backup", lambda: back_up(page.win, [canvas.id], canvas.title)),
                          ("delete", lambda: page.delete(canvas))):
             act = Gio.SimpleAction(name=name)
             act.connect("activate", lambda _a, _p, cb=cb: cb())
@@ -131,6 +159,14 @@ class CanvasesPage(Adw.NavigationPage):
         new_btn.add_css_class("suggested-action")
         new_btn.connect("clicked", lambda *_a: self.new_canvas())
         header.pack_start(new_btn)
+        self.backup_content = Adw.ButtonContent(icon_name="document-save-symbolic", label="Back Up")
+        backup_btn = Gtk.Button(child=self.backup_content, tooltip_text="Back Up All Canvases… (Ctrl+Shift+B)")
+        backup_btn.connect("clicked", lambda *_a: self.backup())
+        self.restore_content = Adw.ButtonContent(icon_name="document-revert-symbolic", label="Restore")
+        restore_btn = Gtk.Button(child=self.restore_content, tooltip_text="Restore Canvases from a Backup…")
+        restore_btn.connect("clicked", lambda *_a: self.restore())
+        header.pack_start(backup_btn)
+        header.pack_start(restore_btn)
 
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
         empty = Adw.StatusPage(icon_name="x-office-drawing-symbolic", title="No Canvases Yet",
@@ -151,7 +187,13 @@ class CanvasesPage(Adw.NavigationPage):
 
         view = Adw.ToolbarView(content=self.stack)
         view.add_top_bar(header)
-        self.set_child(view)
+        bp_bin = Adw.BreakpointBin(child=view)
+        bp_bin.set_size_request(360, 300)
+        bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 640sp"))
+        bp.add_setter(self.backup_content, "label", "")   # icons only when narrow
+        bp.add_setter(self.restore_content, "label", "")
+        bp_bin.add_breakpoint(bp)
+        self.set_child(bp_bin)
         self.connect("showing", lambda *_a: self.reload())
 
     def reload(self):
@@ -161,7 +203,7 @@ class CanvasesPage(Adw.NavigationPage):
             self.flow.append(CanvasTile(self, c))
         self.stack.set_visible_child_name("grid" if canvases else "empty")
         n = len(canvases)
-        self.window_title.set_subtitle("" if not n else "1 canvas" if n == 1 else f"{n} canvases")
+        self.window_title.set_subtitle(canvases_label(n) if n else "")
 
     def new_canvas(self):
         def done(name):
@@ -170,6 +212,53 @@ class CanvasesPage(Adw.NavigationPage):
             self.win.open_canvas(canvas.id)
 
         ask_name(self, "New Canvas", "", "Create", done)
+
+    # ── backup / restore (canvases only; the library backup includes them as well) ──
+    def backup(self):
+        back_up(self.win, None, "Midgar Canvases")
+
+    def restore(self):
+        def chosen(files):
+            path = files[0].get_path()
+            try:
+                backup = read_backup(path)
+            except CanvasBackupError as err:
+                self.win.toast(str(err))
+                return
+            if not backup.canvases:
+                self.win.toast("That backup has no canvases in it")
+                return
+            replace = existing(self.store, backup)
+            n_new = len(backup.canvases) - len(replace)
+            what = [f"This backup has {canvases_label(len(backup.canvases))}."]
+            if replace:
+                quoted = [f"“{t}”" for t in replace[:3]] + ([f"{len(replace) - 3} more"] if len(replace) > 3 else [])
+                names = quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " and " + quoted[-1]
+                what.append(f"{names} {'is' if len(replace) == 1 else 'are'} already here and will be "
+                            "replaced by the backed-up version.")
+            if n_new:
+                what.append(f"{canvases_label(n_new).capitalize()} will be added.")
+            what.append("Other canvases are not changed. A safety backup of your current canvases is "
+                        "saved first.")
+
+            def go():
+                try:
+                    res = restore_canvases(self.store, path, paths.safety_dir())
+                except Exception as err:  # noqa: BLE001
+                    self.win.toast(f"Restore failed: {err}")
+                    return
+                self.reload()
+                msg = f"Restored {canvases_label(res.added + res.replaced)}"
+                if res.unresolved:
+                    msg += f" — {res.unresolved} chapter card{'s' if res.unresolved != 1 else ''} " \
+                           "show chapters not in this library"
+                elif res.safety:
+                    msg += f". Your previous canvases were kept as {res.safety.name}"
+                self.win.toast(msg, timeout=8)
+
+            confirm(self, "Restore Canvases?", " ".join(what), "Restore", go, destructive=bool(replace))
+
+        pick_files(self.win, "Restore Canvases from Backup", CANVAS_BACKUP_FILTER, chosen, multiple=False)
 
     def rename(self, canvas):
         ask_name(self, "Rename Canvas", canvas.title, "Rename",
@@ -269,6 +358,7 @@ class CanvasPage(Adw.NavigationPage):
         menu.append_section(None, s)
         s = Gio.Menu()
         s.append("Rename Canvas…", "canvas.rename")
+        s.append("Back Up This Canvas…", "canvas.backup")
         s.append("Delete Canvas…", "canvas.delete")
         menu.append_section(None, s)
         s = Gio.Menu()
@@ -310,7 +400,7 @@ class CanvasPage(Adw.NavigationPage):
 
         group = Gio.SimpleActionGroup()
         for name, cb in (("fit", self.view.fit), ("rename", self.rename), ("delete", self.delete),
-                         ("help", self.show_help)):
+                         ("help", self.show_help), ("backup", self.backup)):
             a = Gio.SimpleAction(name=name)
             a.connect("activate", lambda _a, _p, cb=cb: cb())
             group.add_action(a)
@@ -440,6 +530,12 @@ class CanvasPage(Adw.NavigationPage):
         self.view.snap = not self.view.snap
         action.set_state(GLib.Variant.new_boolean(self.view.snap))
         self.store.set_setting("canvas.snap", "1" if self.view.snap else "0")
+
+    def backup(self):
+        self.view.finish_editing()          # a note being written goes in too
+        canvas = self.store.get_canvas(self.canvas_id)
+        if canvas:
+            back_up(self.win, [canvas.id], canvas.title)
 
     def rename(self):
         canvas = self.store.get_canvas(self.canvas_id)

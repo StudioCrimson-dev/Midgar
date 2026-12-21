@@ -26,6 +26,7 @@ from .ui import (BACKUP_FILTER, MARKDOWN_FILTER, PDF_FILTER, ZIP_FILTER, confirm
 
 SHORTCUTS = [
     ("General", [("Ctrl+N", "New book (new canvas in Canvases)"), ("Ctrl+Shift+C", "Switch between Library and Canvases"),
+                 ("Ctrl+Shift+B", "Back up the library (canvases, on the Canvases page)"),
                  ("Ctrl+F", "Search the library"), ("Ctrl+Q", "Quit"),
                  ("F10", "Main menu"), ("Ctrl+?", "Keyboard shortcuts")]),
     ("Reading", [("Alt+← / Alt+→", "Previous / next chapter"), ("Ctrl+E", "Edit chapter"),
@@ -273,6 +274,10 @@ class MainWindow(Adw.ApplicationWindow):
 
     # ── backup / restore ─────────────────────────────────────
     def backup(self):
+        page = self.nav.get_visible_page()
+        if isinstance(page, (CanvasesPage, CanvasPage)):     # Ctrl+Shift+B backs up what the page shows
+            page.backup()
+            return
         stamp = dt.date.today().isoformat()
 
         def chosen(f: Gio.File):

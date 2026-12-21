@@ -61,6 +61,7 @@ MARKDOWN_FILTER = ("Markdown, pictures and PDFs",
                     "application/pdf"])
 BACKUP_FILTER = ("Midgar backups", ["*.midgar", "*.db"], [])
 ZIP_FILTER = ("Zip archives", ["*.zip"], ["application/zip"])
+CANVAS_BACKUP_FILTER = ("Midgar canvas backups", ["*.midgar-canvases"], [])
 
 
 def _cancelled(err: GLib.Error) -> bool:

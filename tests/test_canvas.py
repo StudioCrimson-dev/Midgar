@@ -82,3 +82,105 @@ def test_writing_log_and_streak(store):
     assert store.writing_streak(0) == 0
     week = store.words_written(7)
     assert len(week) == 7 and week[-1][0] == today
+
+
+# ── canvas backups ───────────────────────────────────────────
+import json  # noqa: E402
+import zipfile  # noqa: E402
+
+from midgar.canvas_backup import (CanvasBackupError, existing, export_canvases,  # noqa: E402
+                                  read_backup, restore_canvases)
+
+
+def _sample(store):
+    b = store.create_book("Ridge")
+    ch = store.create_chapter(b.id, "Arrival", "text")
+    v = store.create_canvas("Plot")
+    iid = store.add_image("image/png", b"\x89PNG-bytes")
+    note = store.add_card(v.id, "note", 0, 0, 200, 100, text="# Mara", color="red")
+    chap = store.add_card(v.id, "chapter", 300, 0, 260, 180, ref=ch.id)
+    store.add_card(v.id, "image", 0, 300, 300, 200, ref=iid)
+    store.add_link(v.id, note.id, chap.id, "causes")
+    return v, ch, iid
+
+
+def test_backup_roundtrip_into_a_fresh_library(store, tmp_path):
+    v, ch, iid = _sample(store)
+    store.create_canvas("Other")
+    dest = tmp_path / "c.midgar-canvases"
+    assert export_canvases(store, dest, [v.id]) == 1
+    assert oct(dest.stat().st_mode & 0o777) == "0o600"
+
+    other = Store(tmp_path / "other.db")
+    try:
+        b = other.create_book("Ridge")
+        same_title = other.create_chapter(b.id, "Arrival", "re-imported")      # another id, same titles
+        res = restore_canvases(other, dest, tmp_path / "safety")
+        assert (res.added, res.replaced, res.relinked, res.unresolved) == (1, 0, 1, 0)
+        assert res.safety is None                                                 # nothing to keep yet
+        cards = {k.kind: k for k in other.list_cards(v.id)}
+        assert cards["chapter"].ref == same_title.id
+        assert cards["note"].text == "# Mara" and cards["note"].color == "red"
+        assert other.get_image(cards["image"].ref)[1] == b"\x89PNG-bytes"
+        assert [ln.label for ln in other.list_links(v.id)] == ["causes"]
+        other.pending.clear()
+        other.gc_images()
+        assert other.get_image(cards["image"].ref)                                # kept: a canvas uses it
+    finally:
+        other.close()
+
+
+def test_restore_replaces_only_canvases_in_the_backup(store, tmp_path):
+    v, ch, iid = _sample(store)
+    keep = store.create_canvas("Not in the backup")
+    dest = tmp_path / "c.midgar-canvases"
+    export_canvases(store, dest, [v.id])
+    store.delete_cards([k.id for k in store.list_cards(v.id)])                    # change the canvas
+    store.add_card(v.id, "note", 0, 0, 200, 100, text="later")
+    assert existing(store, read_backup(dest)) == ["Plot"]
+    res = restore_canvases(store, dest, tmp_path / "safety")
+    assert (res.added, res.replaced) == (0, 1) and res.safety.exists()
+    assert sorted(k.kind for k in store.list_cards(v.id)) == ["chapter", "image", "note"]
+    assert store.get_canvas(keep.id)                                              # untouched
+    # the safety copy holds the canvas as it was just before
+    safety = read_backup(res.safety)
+    plot = next(c for c in safety.canvases if c["id"] == v.id)
+    assert [k["text"] for k in plot["cards"]] == ["later"]
+    # restoring twice is harmless
+    restore_canvases(store, dest)
+    assert len(store.list_cards(v.id)) == 3 and len(store.list_links(v.id)) == 1
+
+
+def test_unknown_chapters_stay_as_deleted_cards(store, tmp_path):
+    v, ch, iid = _sample(store)
+    dest = tmp_path / "c.midgar-canvases"
+    export_canvases(store, dest)
+    store.delete_book(store.get_chapter(ch.id).book_id)
+    res = restore_canvases(store, dest)
+    assert res.unresolved == 1
+    assert next(k for k in store.list_cards(v.id) if k.kind == "chapter").ref == ch.id
+
+
+def test_bad_backups_are_refused(tmp_path):
+    junk = tmp_path / "junk.midgar-canvases"
+    junk.write_bytes(b"not a zip")
+    with pytest.raises(CanvasBackupError, match="not a Midgar canvas backup"):
+        read_backup(junk)
+
+    def zipped(name, data):
+        p = tmp_path / name
+        with zipfile.ZipFile(p, "w") as zf:
+            zf.writestr("canvases.json", json.dumps(data))
+        return p
+
+    with pytest.raises(CanvasBackupError, match="not a Midgar"):
+        read_backup(zipped("a.zip", {"format": "something-else", "version": 1}))
+    with pytest.raises(CanvasBackupError, match="newer version"):
+        read_backup(zipped("b.zip", {"format": "midgar-canvases", "version": 99, "canvases": []}))
+    with pytest.raises(CanvasBackupError, match="damaged"):
+        read_backup(zipped("c.zip", {"format": "midgar-canvases", "version": 1,
+                                     "canvases": [{"id": "x", "title": "t", "cards": [{"id": "k", "kind": "video"}],
+                                                   "links": []}]}))
+    with pytest.raises(CanvasBackupError, match="damaged"):     # a picture listed but not in the file
+        read_backup(zipped("d.zip", {"format": "midgar-canvases", "version": 1, "canvases": [],
+                                     "images": {"i": {"file": "images/i.png", "mime": "image/png"}}}))

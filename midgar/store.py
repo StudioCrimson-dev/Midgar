@@ -651,6 +651,30 @@ class Store:
             c.execute("DELETE FROM canvases WHERE id=?", (canvas_id,))
         self.gc_images()
 
+    def put_canvas(self, canvas_id: str, title: str, updated_at: float, cards: list[Card],
+                   links: list[Link]) -> bool:
+        """Create the canvas ``canvas_id`` with exactly these cards and links, replacing it whole if it
+        exists (all in one transaction). Returns True if it replaced one. Used by canvas restores."""
+        with self.transaction() as c:
+            existed = c.execute("SELECT 1 FROM canvases WHERE id=?", (canvas_id,)).fetchone() is not None
+            c.execute("DELETE FROM canvases WHERE id=?", (canvas_id,))          # its cards and links go too
+            # a card id used by another canvas (a backup from elsewhere, restored twice…) gets a new one
+            taken = {r[0] for r in c.execute("SELECT id FROM canvas_cards")}
+            new_ids = {k.id: (new_id() if k.id in taken else k.id) for k in cards}
+            c.execute("INSERT INTO canvases VALUES (?,?,?,?)",
+                      (canvas_id, title.strip() or "Untitled Canvas", _now(), updated_at))
+            for k in cards:
+                self._insert_card(c, Card(new_ids[k.id], canvas_id, k.kind, k.x, k.y, max(k.w, CARD_MIN_W),
+                                          max(k.h, CARD_MIN_H), k.z, k.color if k.color in CARD_COLORS else "",
+                                          k.text, k.ref))
+            for ln in links:
+                if ln.src in new_ids and ln.dst in new_ids and ln.src != ln.dst:
+                    c.execute("INSERT OR IGNORE INTO canvas_links VALUES (?,?,?,?,?)",
+                              (new_id(), canvas_id, new_ids[ln.src], new_ids[ln.dst], ln.label))
+        self.pending -= {k.ref for k in cards if k.kind == "image" and k.ref}
+        self.gc_images()
+        return existed
+
     @staticmethod
     def _touch(c: sqlite3.Connection, canvas_id: str) -> None:
         c.execute("UPDATE canvases SET updated_at=? WHERE id=?", (_now(), canvas_id))

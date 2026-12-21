@@ -52,8 +52,9 @@ connections — ever.
   opening lines); double-click one to read it. *Lay Out Book* adds every
   chapter of a book as a chain to plan or rework its structure. Drag a card's
   ⊕ onto empty board to start a new, already connected note. Deleting can be
-  undone. Canvases are kept in your library and its backups (not in Markdown
-  exports).
+  undone. Canvases are kept in your library and its backups, and can also be
+  backed up on their own (see [Backups](#backups)); they aren't part of
+  Markdown exports.
 - **Writing goal** — set a daily word target in the main menu (*Writing
   Goal…*). The editor's status bar shows today's progress as you type, and the
   goal dialog shows your streak and the last two weeks. Words you add count;
@@ -338,6 +339,16 @@ library or for testing).
   own NAS or your own cloud storage. Midgar itself never uploads anything.
 - **Restore from Backup…** checks that the file is an intact Midgar library,
   saves a safety copy of your current library, then replaces it.
+- **Canvases on their own:** on the Canvases page, **Back Up** (`Ctrl+Shift+B`
+  there) writes all your canvases to a `.midgar-canvases` file; *Back Up This
+  Canvas…* (in a canvas's ⋮ menu, or on the canvas itself) saves just one.
+  The file holds every card, connection and picture. **Restore** brings the
+  canvases in a file back: ones you still have are replaced by the backed-up
+  version, the others are added, and canvases that aren't in the file are
+  left alone. A safety copy of your current canvases goes to `safety/` first.
+  Chapter cards find their chapters again by book and chapter title if the
+  chapters were re-imported since. (The library backup above includes
+  canvases too.)
 
 > Tip: don't copy `library.db` by hand while Midgar is running — use *Back Up
 > Library…*, which always produces a consistent file.
