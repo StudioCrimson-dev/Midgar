@@ -44,6 +44,20 @@ connections — ever.
   ordinary edit until you save, so you can still undo it. Recent versions are
   all kept; older ones are thinned to one per day, then one per week.
   *Clear History…* deletes a chapter's earlier versions for good.
+- **Canvases** — open boards for planning a book: click **Canvases** in the
+  library's header bar (or press `Ctrl+Shift+C`) to switch between your books
+  and your canvases. Put notes, chapters and pictures anywhere on an endless,
+  zoomable board, colour them, and connect them with arrows you can label.
+  Chapter cards always show the chapter as it is now (title, word count, the
+  opening lines); double-click one to read it. *Lay Out Book* adds every
+  chapter of a book as a chain to plan or rework its structure. Drag a card's
+  ⊕ onto empty board to start a new, already connected note. Deleting can be
+  undone. Canvases are kept in your library and its backups (not in Markdown
+  exports).
+- **Writing goal** — set a daily word target in the main menu (*Writing
+  Goal…*). The editor's status bar shows today's progress as you type, and the
+  goal dialog shows your streak and the last two weeks. Words you add count;
+  cutting and rewriting never take words away, and imports don't count.
 - **Pictures** — paste, drag-and-drop or insert images. Large photos are
   downscaled automatically; pictures are stored inside the library and
   referenced from the text as `img:<id>`.

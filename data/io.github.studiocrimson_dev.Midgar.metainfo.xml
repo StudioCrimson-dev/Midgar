@@ -23,6 +23,16 @@
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="4.1.0" date="2026-12-21">
+      <description>
+        <p>Canvases and a daily writing goal.</p>
+        <ul>
+          <li>Canvases: open boards for planning, with notes, live chapter cards and pictures you can arrange,
+          colour and connect with labelled arrows. Lay out a whole book as a chain of chapters.</li>
+          <li>Writing goal: set a daily word target, see today's progress while you write, and keep a streak.</li>
+        </ul>
+      </description>
+    </release>
     <release version="3.0.0" date="2026-12-15">
       <description>
         <p>Your writing is much harder to lose, and your library is easier to organise.</p>

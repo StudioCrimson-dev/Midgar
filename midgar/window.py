@@ -13,6 +13,8 @@ from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 from . import APP_ID, APP_NAME, VERSION, paths  # noqa: E402
 from .book_dialog import BookDialog  # noqa: E402
 from .book_page import BookPage  # noqa: E402
+from .canvas_page import CanvasPage, CanvasesPage  # noqa: E402
+from .goal_dialog import GoalDialog  # noqa: E402
 from .editor_page import EditorPage  # noqa: E402
 from .images import TextureCache, prepare_image  # noqa: E402
 from .library_page import LibraryPage  # noqa: E402
@@ -23,7 +25,8 @@ from .ui import (BACKUP_FILTER, MARKDOWN_FILTER, PDF_FILTER, ZIP_FILTER, confirm
                  pick_save, plural, read_file)
 
 SHORTCUTS = [
-    ("General", [("Ctrl+N", "New book"), ("Ctrl+F", "Search the library"), ("Ctrl+Q", "Quit"),
+    ("General", [("Ctrl+N", "New book (new canvas in Canvases)"), ("Ctrl+Shift+C", "Switch between Library and Canvases"),
+                 ("Ctrl+F", "Search the library"), ("Ctrl+Q", "Quit"),
                  ("F10", "Main menu"), ("Ctrl+?", "Keyboard shortcuts")]),
     ("Reading", [("Alt+← / Alt+→", "Previous / next chapter"), ("Ctrl+E", "Edit chapter"),
                  ("Ctrl+Shift+N", "New chapter"), ("Ctrl+I", "Import Markdown"),
@@ -33,6 +36,10 @@ SHORTCUTS = [
     ("Writing", [("Ctrl+S", "Save"), ("Ctrl+P", "Toggle preview"), ("Ctrl+B / Ctrl+I", "Bold / italic"),
                  ("Ctrl+K", "Insert link"), ("Ctrl+Shift+I", "Insert pictures or PDFs"),
                  ("Esc / Ctrl+W", "Close editor")]),
+    ("Canvases", [("Double-click the board", "New note"), ("Ctrl+Shift+N", "New note"),
+                  ("Ctrl+Shift+O", "Add a chapter or a whole book"), ("Ctrl+Shift+I", "Add pictures"),
+                  ("Delete", "Delete selection (with undo)"), ("Shift+drag", "Select several cards"),
+                  ("Ctrl+scroll or pinch", "Zoom"), ("Ctrl+0", "Fit to view"), ("Ctrl+1", "Actual size")]),
     ("PDFs", [("Ctrl+F", "Find in PDF"), ("Enter / Shift+Enter", "Next / previous match"),
               ("Ctrl+C", "Copy selected text"), ("Ctrl+= / Ctrl+-", "Zoom in / out"),
               ("Ctrl+0", "Fit width"), ("Ctrl+scroll or pinch", "Zoom"),
@@ -62,6 +69,7 @@ class MainWindow(Adw.ApplicationWindow):
                          ("backup", self.backup), ("restore", self.restore),
                          ("export-library", lambda: self.export_books(None, "Midgar Library")),
                          ("import-zip", self.import_zip), ("open-data-folder", self.open_data_folder),
+                         ("canvases", self.toggle_canvases), ("goal", self.show_goal),
                          ("shortcuts", self.show_shortcuts), ("about", self.show_about)):
             act = Gio.SimpleAction(name=name)
             act.connect("activate", lambda _a, _p, cb=cb: cb())
@@ -105,6 +113,40 @@ class MainWindow(Adw.ApplicationWindow):
             page.current_id = chapter_id
         self.nav.pop()
 
+    # ── canvases ─────────────────────────────────────────────
+    def toggle_canvases(self):
+        """Switch between the library and the canvases."""
+        if self._editor():
+            return
+        if self.nav.find_page("canvases"):
+            self.nav.pop_to_tag("library")
+        else:
+            self.nav.pop_to_tag("library")
+            self.nav.push(CanvasesPage(self))
+
+    def open_canvas(self, canvas_id: str):
+        if self._editor():
+            return
+        if not self.nav.find_page("canvases"):
+            self.nav.pop_to_tag("library")
+            self.nav.push(CanvasesPage(self))
+        self.nav.pop_to_tag("canvases")
+        self.nav.push(CanvasPage(self, canvas_id))
+
+    def open_chapter_from_canvas(self, chapter_id: str):
+        """Read a chapter on top of the canvas, so Back returns to it."""
+        ch = self.store.get_chapter(chapter_id)
+        if ch and not self._editor():
+            self.nav.push(BookPage(self, ch.book_id, ch.id))
+
+    def show_goal(self):
+        GoalDialog(self.store, on_changed=self._refresh_goal).present(self)
+
+    def _refresh_goal(self):
+        editor = self.nav.find_page("editor")
+        if editor is not None:
+            editor.refresh_goal()
+
     def focus_search(self):
         if self._editor():
             return
@@ -122,6 +164,12 @@ class MainWindow(Adw.ApplicationWindow):
     # ── books ────────────────────────────────────────────────
     def new_book(self):
         if self._editor():
+            return
+        page = self.nav.get_visible_page()
+        if isinstance(page, CanvasesPage):     # Ctrl+N makes what the page shows
+            page.new_canvas()
+            return
+        if isinstance(page, CanvasPage):
             return
         BookDialog(self, None, lambda book: (self.library.reload(), self.open_book(book.id))).present(self)
 
@@ -298,7 +346,7 @@ class MainWindow(Adw.ApplicationWindow):
             issue_url="https://github.com/StudioCrimson-dev/Midgar/issues",
             website="https://github.com/StudioCrimson-dev/Midgar",
             debug_info=(f"Library: {self.store.path}\nBooks: {s['books']}\nChapters: {s['chapters']}\n"
-                        f"Pictures: {s['images']}\nSize: {s['bytes'] / 1_048_576:.1f} MiB\n"
+                        f"Pictures: {s['images']}\nCanvases: {s['canvases']}\nSize: {s['bytes'] / 1_048_576:.1f} MiB\n"
                         f"Snapshots: {paths.snapshot_dir()}\n"),
             debug_info_filename="midgar-debug-info.txt",
         )
@@ -313,6 +361,11 @@ class MainWindow(Adw.ApplicationWindow):
         self.store.set_setting("window.maximized", "1" if self.is_maximized() else "0")
 
     def _on_close_request(self, *_a):
+        stack = self.nav.get_navigation_stack()
+        for i in range(stack.get_n_items()):
+            page = stack.get_item(i)
+            if isinstance(page, CanvasPage):
+                page.view.finish_editing()      # a note being written is saved now
         editor = self.nav.find_page("editor")
         if editor is not None and editor.dirty:
             if self.nav.get_visible_page() is not editor:

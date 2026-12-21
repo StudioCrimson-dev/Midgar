@@ -36,7 +36,7 @@ class MidgarApp(Adw.Application):
         self.add_action(quit_action)
         for action, accels in (("app.quit", ["<Control>q"]), ("win.new-book", ["<Control>n"]),
                                ("win.search", ["<Control>f"]), ("win.shortcuts", ["<Control>question"]),
-                               ("win.backup", ["<Control><Shift>b"])):
+                               ("win.backup", ["<Control><Shift>b"]), ("win.canvases", ["<Control><Shift>c"])):
             self.set_accels_for_action(action, accels)
 
     def _install_icon_path(self):

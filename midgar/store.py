@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 APP_MARKER = "midgar"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 TAG_MAX = 40
 IMG_REF = re.compile(r"img:([A-Za-z0-9]+)")
 WORD = re.compile(r"[\w'’-]+")
@@ -35,6 +35,10 @@ WORD = re.compile(r"[\w'’-]+")
 # newest revision is at least this old, or when the save changes a lot.
 REVISION_GAP = 10 * 60          # seconds
 REVISION_BIG_CHANGE = 500       # characters added or removed (or 20 % of the chapter)
+
+CARD_KINDS = ("note", "chapter", "image")
+CARD_COLORS = ("", "red", "orange", "yellow", "green", "blue", "purple")
+CARD_MIN_W, CARD_MIN_H = 120, 60
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -90,6 +94,35 @@ CREATE TABLE IF NOT EXISTS drafts (
     placeholder INTEGER NOT NULL DEFAULT 0,
     saved_at    REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS canvases (
+    id         TEXT PRIMARY KEY,
+    title      TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS canvas_cards (
+    id        TEXT PRIMARY KEY,
+    canvas_id TEXT NOT NULL REFERENCES canvases(id) ON DELETE CASCADE,
+    kind      TEXT NOT NULL,              -- note | chapter | image
+    x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
+    z         INTEGER NOT NULL DEFAULT 0,
+    color     TEXT NOT NULL DEFAULT '',
+    text      TEXT NOT NULL DEFAULT '',   -- a note's text
+    ref       TEXT                        -- a chapter id, or an image id
+);
+CREATE INDEX IF NOT EXISTS cards_by_canvas ON canvas_cards(canvas_id);
+CREATE TABLE IF NOT EXISTS canvas_links (
+    id        TEXT PRIMARY KEY,
+    canvas_id TEXT NOT NULL REFERENCES canvases(id) ON DELETE CASCADE,
+    src       TEXT NOT NULL REFERENCES canvas_cards(id) ON DELETE CASCADE,
+    dst       TEXT NOT NULL REFERENCES canvas_cards(id) ON DELETE CASCADE,
+    label     TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS links_by_canvas ON canvas_links(canvas_id);
+CREATE TABLE IF NOT EXISTS writing_log (
+    day   TEXT PRIMARY KEY,                -- YYYY-MM-DD, local time
+    words INTEGER NOT NULL
+);
 """
 
 
@@ -135,6 +168,38 @@ class Revision:
     content: str
     is_info: bool
     saved_at: float
+
+
+@dataclass
+class Canvas:
+    id: str
+    title: str
+    updated_at: float
+    card_count: int = 0
+
+
+@dataclass
+class Card:
+    id: str
+    canvas_id: str
+    kind: str
+    x: float
+    y: float
+    w: float
+    h: float
+    z: int = 0
+    color: str = ""
+    text: str = ""
+    ref: str | None = None
+
+
+@dataclass
+class Link:
+    id: str
+    canvas_id: str
+    src: str
+    dst: str
+    label: str = ""
 
 
 @dataclass
@@ -229,6 +294,9 @@ def _plain(md: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+plain_text = _plain
+
+
 def _snippet(text: str, query: str, width: int = 120) -> str:
     plain = _plain(text)
     idx = plain.lower().find(query.lower())
@@ -309,6 +377,7 @@ class Store:
             # v2 → v3: chapter_revisions (created above). The version bump matters: an older
             # Midgar would garbage-collect pictures that only revisions still refer to.
             # v3 → v4: drafts (created above); bumped for the same reason.
+            # v4 → v5: canvases and writing_log (created above); canvas pictures must not be collected.
             c.execute("INSERT OR REPLACE INTO meta VALUES ('app', ?)", (APP_MARKER,))
             c.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
 
@@ -384,6 +453,7 @@ class Store:
                 c.execute("DELETE FROM meta WHERE key=?", ("pref.read." + row["id"],))
             c.execute("DELETE FROM meta WHERE key=?", ("pref.book.last." + book_id,))
             c.execute("DELETE FROM books WHERE id=?", (book_id,))
+            # chapter cards on canvases stay (shown as "deleted"), like a dangling link
         self.gc_images()
 
     def reorder_books(self, ordered_ids: Iterable[str]) -> None:
@@ -406,9 +476,13 @@ class Store:
         row = self._conn.execute("SELECT * FROM chapters WHERE id=?", (chapter_id,)).fetchone()
         return self._chapter(row) if row else None
 
-    def create_chapter(self, book_id: str, title: str, content: str = "", is_info: bool = False) -> Chapter:
+    def create_chapter(self, book_id: str, title: str, content: str = "", is_info: bool = False,
+                       log_words: bool = False) -> Chapter:
+        """``log_words`` counts the text towards today's writing (not for imports)."""
         cid, now = new_id(), _now()
         with self.transaction() as c:
+            if log_words:
+                self._log_words(c, word_count(content))
             pos = c.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM chapters WHERE book_id=?",
                             (book_id,)).fetchone()[0]
             c.execute("INSERT INTO chapters VALUES (?,?,?,?,?,?,?,?)",
@@ -418,12 +492,15 @@ class Store:
         return self.get_chapter(cid)
 
     def update_chapter(self, chapter_id: str, title: str, content: str, is_info: bool,
-                       keep_revision: bool = False) -> None:
+                       keep_revision: bool = False, log_words: bool = False) -> None:
         """Save a chapter. The text it replaces may be kept as a revision (see ``REVISION_GAP``);
         ``keep_revision`` always keeps it, e.g. when saving a restored older version."""
         now = _now()
         title = title.strip() or "Untitled Chapter"
         with self.transaction() as c:
+            if log_words:
+                old = c.execute("SELECT content FROM chapters WHERE id=?", (chapter_id,)).fetchone()
+                self._log_words(c, word_count(content) - word_count(old["content"] if old else ""))
             self._keep_revision(c, chapter_id, title, content, keep_revision, now)
             c.execute("UPDATE chapters SET title=?, content=?, is_info=?, updated_at=? WHERE id=?",
                       (title, content, int(is_info), now, chapter_id))
@@ -536,14 +613,175 @@ class Store:
                                       "SELECT content FROM chapter_revisions UNION ALL "
                                       "SELECT content FROM drafts"):
             keep |= image_refs(row["content"])
-        for row in self._conn.execute("SELECT cover_id FROM books WHERE cover_id IS NOT NULL"):
-            keep.add(row["cover_id"])
+        for row in self._conn.execute("SELECT cover_id FROM books WHERE cover_id IS NOT NULL UNION ALL "
+                                      "SELECT ref FROM canvas_cards WHERE kind='image' AND ref IS NOT NULL"):
+            keep.add(row[0])
         all_ids = [r["id"] for r in self._conn.execute("SELECT id FROM images")]
         doomed = [(i,) for i in all_ids if i not in keep]
         if doomed:
             with self.transaction() as c:
                 c.executemany("DELETE FROM images WHERE id=?", doomed)
         return len(doomed)
+
+    # ── canvases ───────────────────────────────────────────────
+    def list_canvases(self) -> list[Canvas]:
+        """Most recently changed first."""
+        rows = self._conn.execute(
+            "SELECT v.*, (SELECT COUNT(*) FROM canvas_cards c WHERE c.canvas_id = v.id) AS n "
+            "FROM canvases v ORDER BY v.updated_at DESC")
+        return [Canvas(r["id"], r["title"], r["updated_at"], r["n"]) for r in rows]
+
+    def get_canvas(self, canvas_id: str) -> Canvas | None:
+        return next((v for v in self.list_canvases() if v.id == canvas_id), None)
+
+    def create_canvas(self, title: str) -> Canvas:
+        vid, now = new_id(), _now()
+        with self.transaction() as c:
+            c.execute("INSERT INTO canvases VALUES (?,?,?,?)", (vid, title.strip() or "Untitled Canvas", now, now))
+        return self.get_canvas(vid)
+
+    def rename_canvas(self, canvas_id: str, title: str) -> None:
+        with self.transaction() as c:
+            c.execute("UPDATE canvases SET title=?, updated_at=? WHERE id=?",
+                      (title.strip() or "Untitled Canvas", _now(), canvas_id))
+
+    def delete_canvas(self, canvas_id: str) -> None:
+        with self.transaction() as c:
+            c.execute("DELETE FROM meta WHERE key=?", ("pref.canvas.view." + canvas_id,))
+            c.execute("DELETE FROM canvases WHERE id=?", (canvas_id,))
+        self.gc_images()
+
+    @staticmethod
+    def _touch(c: sqlite3.Connection, canvas_id: str) -> None:
+        c.execute("UPDATE canvases SET updated_at=? WHERE id=?", (_now(), canvas_id))
+
+    @staticmethod
+    def _card(r: sqlite3.Row) -> Card:
+        return Card(r["id"], r["canvas_id"], r["kind"], r["x"], r["y"], r["w"], r["h"], r["z"],
+                    r["color"], r["text"], r["ref"])
+
+    def list_cards(self, canvas_id: str) -> list[Card]:
+        """Back to front."""
+        rows = self._conn.execute("SELECT * FROM canvas_cards WHERE canvas_id=? ORDER BY z, rowid", (canvas_id,))
+        return [self._card(r) for r in rows]
+
+    def add_card(self, canvas_id: str, kind: str, x: float, y: float, w: float, h: float,
+                 text: str = "", ref: str | None = None, color: str = "") -> Card:
+        if kind not in CARD_KINDS:
+            raise ValueError(f"unknown card kind {kind!r}")
+        card = Card(new_id(), canvas_id, kind, x, y, max(w, CARD_MIN_W), max(h, CARD_MIN_H), 0,
+                    color if color in CARD_COLORS else "", text, ref)
+        with self.transaction() as c:
+            card.z = c.execute("SELECT COALESCE(MAX(z), 0) + 1 FROM canvas_cards WHERE canvas_id=?",
+                               (canvas_id,)).fetchone()[0]
+            self._insert_card(c, card)
+            self._touch(c, canvas_id)
+        if kind == "image":
+            self.pending.discard(ref)
+        return card
+
+    @staticmethod
+    def _insert_card(c: sqlite3.Connection, k: Card) -> None:
+        c.execute("INSERT INTO canvas_cards VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                  (k.id, k.canvas_id, k.kind, k.x, k.y, k.w, k.h, k.z, k.color, k.text, k.ref))
+
+    def update_cards(self, cards: Iterable[Card]) -> None:
+        """Save the position, size, colour, stacking and text of ``cards``."""
+        cards = list(cards)
+        if not cards:
+            return
+        with self.transaction() as c:
+            c.executemany("UPDATE canvas_cards SET x=?, y=?, w=?, h=?, z=?, color=?, text=? WHERE id=?",
+                          [(k.x, k.y, max(k.w, CARD_MIN_W), max(k.h, CARD_MIN_H), k.z,
+                            k.color if k.color in CARD_COLORS else "", k.text, k.id) for k in cards])
+            for vid in {k.canvas_id for k in cards}:
+                self._touch(c, vid)
+
+    def delete_cards(self, card_ids: Iterable[str]) -> tuple[list[Card], list[Link]]:
+        """Delete cards (and their links). Returns what was deleted, for ``restore_cards``."""
+        ids = list(card_ids)
+        if not ids:
+            return [], []
+        marks = ",".join("?" * len(ids))
+        cards = [self._card(r) for r in self._conn.execute(
+            f"SELECT * FROM canvas_cards WHERE id IN ({marks})", ids)]
+        links = [self._link(r) for r in self._conn.execute(
+            f"SELECT * FROM canvas_links WHERE src IN ({marks}) OR dst IN ({marks})", ids + ids)]
+        with self.transaction() as c:
+            c.execute(f"DELETE FROM canvas_cards WHERE id IN ({marks})", ids)
+            for vid in {k.canvas_id for k in cards}:
+                self._touch(c, vid)
+        # pictures stay until the next start, so Undo can bring them back
+        self.pending |= {k.ref for k in cards if k.kind == "image" and k.ref}
+        return cards, links
+
+    def restore_cards(self, cards: Iterable[Card], links: Iterable[Link]) -> None:
+        with self.transaction() as c:
+            for k in cards:
+                self._insert_card(c, k)
+                self._touch(c, k.canvas_id)
+            for ln in links:
+                c.execute("INSERT OR IGNORE INTO canvas_links VALUES (?,?,?,?,?)",
+                          (ln.id, ln.canvas_id, ln.src, ln.dst, ln.label))
+
+    @staticmethod
+    def _link(r: sqlite3.Row) -> Link:
+        return Link(r["id"], r["canvas_id"], r["src"], r["dst"], r["label"])
+
+    def list_links(self, canvas_id: str) -> list[Link]:
+        return [self._link(r) for r in self._conn.execute(
+            "SELECT * FROM canvas_links WHERE canvas_id=? ORDER BY rowid", (canvas_id,))]
+
+    def add_link(self, canvas_id: str, src: str, dst: str, label: str = "") -> Link | None:
+        """Connect two cards. None if that would connect a card to itself or repeat a connection."""
+        if src == dst:
+            return None
+        if self._conn.execute("SELECT 1 FROM canvas_links WHERE src=? AND dst=?", (src, dst)).fetchone():
+            return None
+        link = Link(new_id(), canvas_id, src, dst, label.strip())
+        with self.transaction() as c:
+            c.execute("INSERT INTO canvas_links VALUES (?,?,?,?,?)", (link.id, canvas_id, src, dst, link.label))
+            self._touch(c, canvas_id)
+        return link
+
+    def set_link_label(self, link_id: str, label: str) -> None:
+        with self.transaction() as c:
+            c.execute("UPDATE canvas_links SET label=? WHERE id=?", (label.strip(), link_id))
+
+    def delete_link(self, link_id: str) -> None:
+        with self.transaction() as c:
+            c.execute("DELETE FROM canvas_links WHERE id=?", (link_id,))
+
+    # ── writing goal ───────────────────────────────────────────
+    @staticmethod
+    def _log_words(c: sqlite3.Connection, added: int) -> None:
+        """Count words added to a chapter today. Cuts are not subtracted: rewriting isn't punished."""
+        if added > 0:
+            c.execute("INSERT INTO writing_log VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET words = words + ?",
+                      (_dt.date.today().isoformat(), added, added))
+
+    def words_written(self, days: int = 1, today: _dt.date | None = None) -> list[tuple[_dt.date, int]]:
+        """(day, words added) for the last ``days`` days, oldest first, today last."""
+        today = today or _dt.date.today()
+        first = today - _dt.timedelta(days=days - 1)
+        got = {r["day"]: r["words"] for r in self._conn.execute(
+            "SELECT day, words FROM writing_log WHERE day >= ?", (first.isoformat(),))}
+        return [(d, got.get(d.isoformat(), 0))
+                for d in (first + _dt.timedelta(days=i) for i in range(days))]
+
+    def writing_streak(self, goal: int, today: _dt.date | None = None) -> int:
+        """Days in a row the goal was met, up to today (or yesterday, if today isn't done yet)."""
+        if goal <= 0:
+            return 0
+        met = {r["day"] for r in self._conn.execute("SELECT day FROM writing_log WHERE words >= ?", (goal,))}
+        day = today or _dt.date.today()
+        if day.isoformat() not in met:
+            day -= _dt.timedelta(days=1)
+        streak = 0
+        while day.isoformat() in met:
+            streak += 1
+            day -= _dt.timedelta(days=1)
+        return streak
 
     # ── search ─────────────────────────────────────────────────
     def search(self, query: str, limit: int = 100) -> list[SearchHit]:
@@ -657,5 +895,6 @@ class Store:
             "chapters": c.execute("SELECT COUNT(*) FROM chapters").fetchone()[0],
             "images": c.execute("SELECT COUNT(*) FROM images").fetchone()[0],
             "revisions": c.execute("SELECT COUNT(*) FROM chapter_revisions").fetchone()[0],
+            "canvases": c.execute("SELECT COUNT(*) FROM canvases").fetchone()[0],
             "bytes": self.path.stat().st_size if self.path.exists() else 0,
         }

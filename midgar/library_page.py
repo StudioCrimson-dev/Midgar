@@ -217,13 +217,20 @@ class LibraryPage(Adw.NavigationPage):
         self.restore_content = Adw.ButtonContent(icon_name="document-revert-symbolic", label="Restore")
         restore_btn = Gtk.Button(child=self.restore_content, action_name="win.restore",
                                  tooltip_text="Restore from Backup…")
+        self.canvases_content = Adw.ButtonContent(icon_name="x-office-drawing-symbolic", label="Canvases")
+        canvases_btn = Gtk.Button(child=self.canvases_content, action_name="win.canvases",
+                                  tooltip_text="Canvases (Ctrl+Shift+C)")
         header.pack_start(backup_btn)
         header.pack_start(restore_btn)
+        header.pack_start(canvases_btn)
 
         main_menu = Gio.Menu()
         sec = Gio.Menu()
         sec.append("Import Books from Export…", "win.import-zip")
         sec.append("Export Library as Markdown…", "win.export-library")
+        main_menu.append_section(None, sec)
+        sec = Gio.Menu()
+        sec.append("Writing Goal…", "win.goal")
         main_menu.append_section(None, sec)
         sec = Gio.Menu()
         sec.append("Open Data Folder", "win.open-data-folder")
@@ -327,6 +334,7 @@ class LibraryPage(Adw.NavigationPage):
         bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 640sp"))
         bp.add_setter(self.backup_content, "label", "")   # icons only when narrow
         bp.add_setter(self.restore_content, "label", "")
+        bp.add_setter(self.canvases_content, "label", "")
         bp_bin.add_breakpoint(bp)
         self.set_child(bp_bin)
         self.connect("showing", lambda *_a: self.reload())

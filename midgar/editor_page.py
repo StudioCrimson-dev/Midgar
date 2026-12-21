@@ -12,6 +12,7 @@ gi.require_version("Adw", "1")
 gi.require_version("GtkSource", "5")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, GtkSource  # noqa: E402
 
+from .goal_dialog import goal  # noqa: E402
 from .history_dialog import HistoryDialog, when  # noqa: E402
 from .images import prepare_image  # noqa: E402
 from .reader import ReaderView  # noqa: E402
@@ -45,6 +46,8 @@ class EditorPage(Adw.NavigationPage):
         chapter = self.store.get_chapter(chapter_id) if chapter_id else None
         draft = self.store.get_draft(chapter_id) if chapter_id else None
         source = draft or chapter       # unsaved text left by a crash wins over the saved chapter
+        self._saved_words = word_count(chapter.content) if chapter else 0     # for the writing goal
+        self._today = self.store.words_written(1)[0][1]
 
         # ── header ──
         header = Adw.HeaderBar(show_back_button=False)
@@ -144,7 +147,20 @@ class EditorPage(Adw.NavigationPage):
         self.count_label = Gtk.Label(xalign=1)
         self.count_label.add_css_class("dim-label")
         self.count_label.add_css_class("numeric")
+        self.goal_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER,
+                                tooltip_text="Today's writing goal — set it in the main menu (Writing Goal…)")
+        self.goal_label = Gtk.Label()
+        self.goal_label.add_css_class("dim-label")
+        self.goal_label.add_css_class("numeric")
+        self.goal_bar = Gtk.LevelBar(min_value=0, max_value=1, valign=Gtk.Align.CENTER)
+        self.goal_bar.add_css_class("goal-bar")
+        self.goal_bar.remove_offset_value(Gtk.LEVEL_BAR_OFFSET_LOW)
+        self.goal_bar.remove_offset_value(Gtk.LEVEL_BAR_OFFSET_HIGH)
+        self.goal_bar.remove_offset_value(Gtk.LEVEL_BAR_OFFSET_FULL)
+        self.goal_box.append(self.goal_bar)
+        self.goal_box.append(self.goal_label)
         status.append(self.state_label)
+        status.append(self.goal_box)
         status.append(self.count_label)
 
         tv = Adw.ToolbarView(content=self.view_stack, bottom_bar_style=Adw.ToolbarStyle.RAISED)
@@ -300,6 +316,19 @@ class EditorPage(Adw.NavigationPage):
                 self.win.toast(f"Chapter “{title}” created")
         return False
 
+    def refresh_goal(self):
+        self._today = self.store.words_written(1)[0][1]
+        self._update_status()
+
+    def _celebrate(self):
+        """A toast the first time today's goal is reached."""
+        before, self._today = self._today, self.store.words_written(1)[0][1]
+        g = goal(self.store)
+        day = str(self.store.words_written(1)[0][0])
+        if g and before < g <= self._today and self.store.get_setting("goal.reached") != day:
+            self.store.set_setting("goal.reached", day)
+            self.win.toast(f"Daily goal reached — {self._today:,} words today", timeout=5)
+
     def _hold_images(self, content: str):
         """Keep the pictures in ``content`` for this session, even if nothing saved refers to them."""
         refs = image_refs(content)
@@ -317,6 +346,13 @@ class EditorPage(Adw.NavigationPage):
         text = self._text()
         words = word_count(text)
         self.count_label.set_label(f"{plural(words, 'word')}  ·  {plural(len(text), 'character')}")
+        g = goal(self.store)
+        self.goal_box.set_visible(g > 0)
+        if g:
+            today = self._today + (0 if self._restored else max(0, words - self._saved_words))
+            self.goal_label.set_label(f"{today:,} / {g:,} today")
+            self.goal_bar.set_value(min(1.0, today / g))
+            (self.goal_box.add_css_class if today >= g else self.goal_box.remove_css_class)("goal-met")
         if self.dirty:
             self.state_label.set_markup('<span weight="bold" foreground="#e5a50a">●</span>  Unsaved changes')
         else:
@@ -499,9 +535,13 @@ class EditorPage(Adw.NavigationPage):
         try:
             if self.chapter_id:
                 self.store.update_chapter(self.chapter_id, title, content, is_info,
-                                          keep_revision=self._restored or self._recovered)
+                                          keep_revision=self._restored or self._recovered,
+                                          log_words=not self._restored)
             else:
-                self.chapter_id = self.store.create_chapter(self.book_id, title, content, is_info).id
+                self.chapter_id = self.store.create_chapter(self.book_id, title, content, is_info,
+                                                            log_words=True).id
+            self._saved_words = word_count(content)
+            self._celebrate()
             self.history_action.set_enabled(True)
             self._restored = self._recovered = self._placeholder = False
             self._stop_draft_timer()

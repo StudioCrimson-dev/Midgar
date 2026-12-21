@@ -7,7 +7,7 @@
 }
 flowboxchild { border-radius: 16px; padding: 0; }
 flowboxchild:hover .book-card { background-color: alpha(currentColor, 0.05); }
-flowboxchild:focus-visible { outline: 2px solid @accent_color; outline-offset: 2px; }
+flowboxchild:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
 
 .book-cover {
   border-radius: 10px;
@@ -45,16 +45,16 @@ flowboxchild:focus-visible { outline: 2px solid @accent_color; outline-offset: 2
   padding: 0 2px 0 10px;
   border-radius: 99px;
   background-color: alpha(@accent_bg_color, 0.18);
-  color: @accent_color;
+  color: var(--accent-color);
   font-size: 13px;
 }
 .tag-chip button { min-width: 22px; min-height: 22px; padding: 0; }
 .tag-suggestion { padding: 2px 10px; min-height: 24px; border-radius: 99px; font-size: 12px; }
 
-.drop-before { box-shadow: inset 3px 0 0 @accent_color; }
-.drop-after  { box-shadow: inset -3px 0 0 @accent_color; }
-row.drop-before { box-shadow: inset 0 3px 0 @accent_color; }
-row.drop-after  { box-shadow: inset 0 -3px 0 @accent_color; }
+.drop-before { box-shadow: inset 3px 0 0 var(--accent-color); }
+.drop-after  { box-shadow: inset -3px 0 0 var(--accent-color); }
+row.drop-before { box-shadow: inset 0 3px 0 var(--accent-color); }
+row.drop-after  { box-shadow: inset 0 -3px 0 var(--accent-color); }
 .dragging { opacity: 0.4; }
 
 .chapter-row { padding: 4px 2px; }
@@ -70,7 +70,7 @@ row.drop-after  { box-shadow: inset 0 -3px 0 @accent_color; }
   padding: 1px 7px;
   border-radius: 99px;
   background-color: alpha(@accent_bg_color, 0.18);
-  color: @accent_color;
+  color: var(--accent-color);
 }
 
 .sidebar-book-title { font-weight: 800; font-size: 15px; }
@@ -110,6 +110,42 @@ textview.writing.monospace {
 }
 .pdf-sidebar { background-color: alpha(currentColor, 0.03); border-right: 1px solid alpha(currentColor, 0.1); }
 .pdf-thumb { background-color: white; box-shadow: 0 1px 3px alpha(black, 0.3); }
-.pdf-sidebar row:selected .pdf-thumb { outline: 3px solid @accent_color; outline-offset: 2px; }
+.pdf-sidebar row:selected .pdf-thumb { outline: 3px solid var(--accent-color); outline-offset: 2px; }
 .pdf-toolbar entry { min-height: 28px; }
 .pdf-pill { background-color: alpha(@error_bg_color, 0.16); color: @error_color; }
+
+/* ── canvases ── */
+.canvas-view { background-color: alpha(currentColor, 0.025); }
+.canvas-hint { font-size: 15px; }
+.canvas-card {
+  background-color: @card_bg_color;
+  color: @card_fg_color;
+  border-radius: 10px;
+  border: 1px solid alpha(currentColor, 0.10);
+  box-shadow: 0 1px 2px alpha(black, 0.16), 0 4px 14px alpha(black, 0.10);
+}
+.canvas-card.selected, .canvas-card.editing { outline: 2px solid var(--accent-color); outline-offset: 2px; }
+.canvas-card.missing { opacity: 0.6; }
+.canvas-card .card-eyebrow { font-size: 10px; font-weight: 800; letter-spacing: 1px; color: var(--accent-color); }
+.canvas-card .card-heading { font-weight: 700; font-size: 15px; }
+.canvas-card .card-excerpt { font-size: 12px; opacity: 0.72; }
+.canvas-card.kind-chapter { border-left: 4px solid @accent_bg_color; }
+textview.card-editor, textview.card-editor > text { background: transparent; }
+/* coloured cards: a tinted body under a strong top band (hues match canvas_view.COLOR_RGB) */
+.canvas-card.color-red    { border-top: 5px solid #e01b24; background-color: mix(@card_bg_color, #e01b24, 0.10); }
+.canvas-card.color-orange { border-top: 5px solid #ff7800; background-color: mix(@card_bg_color, #ff7800, 0.10); }
+.canvas-card.color-yellow { border-top: 5px solid #f5c211; background-color: mix(@card_bg_color, #f5c211, 0.12); }
+.canvas-card.color-green  { border-top: 5px solid #2ec27e; background-color: mix(@card_bg_color, #2ec27e, 0.10); }
+.canvas-card.color-blue   { border-top: 5px solid #3584e4; background-color: mix(@card_bg_color, #3584e4, 0.10); }
+.canvas-card.color-purple { border-top: 5px solid #9141ac; background-color: mix(@card_bg_color, #9141ac, 0.10); }
+.canvas-thumb {
+  border-radius: 12px;
+  background-color: alpha(currentColor, 0.05);
+  box-shadow: inset 0 0 0 1px alpha(currentColor, 0.08);
+}
+
+/* ── writing goal ── */
+levelbar.goal-bar { min-width: 80px; }
+levelbar.goal-bar block.filled { background-color: @accent_bg_color; }
+.goal-met levelbar.goal-bar block.filled { background-color: @success_color; }
+.goal-met label { color: @success_color; opacity: 1; }
