@@ -426,10 +426,11 @@ class Store:
 
     def update_book(self, book_id: str, title: str, description: str, cover_id: str | None) -> None:
         with self.transaction() as c:
+            old = c.execute("SELECT cover_id FROM books WHERE id=?", (book_id,)).fetchone()
             c.execute("UPDATE books SET title=?, description=?, cover_id=?, updated_at=? WHERE id=?",
                       (title.strip() or "Untitled Book", description.strip(), cover_id, _now(), book_id))
         self.pending.discard(cover_id)
-        self.gc_images()
+        self.gc_images({old["cover_id"]} if old else set())
 
     def set_completed(self, book_id: str, completed: bool) -> None:
         with self.transaction() as c:
@@ -498,40 +499,49 @@ class Store:
         now = _now()
         title = title.strip() or "Untitled Chapter"
         with self.transaction() as c:
+            old = c.execute("SELECT content FROM chapters WHERE id=?", (chapter_id,)).fetchone()
+            old_text = old["content"] if old else ""
             if log_words:
-                old = c.execute("SELECT content FROM chapters WHERE id=?", (chapter_id,)).fetchone()
-                self._log_words(c, word_count(content) - word_count(old["content"] if old else ""))
-            self._keep_revision(c, chapter_id, title, content, keep_revision, now)
+                self._log_words(c, word_count(content) - word_count(old_text))
+            dropped = self._keep_revision(c, chapter_id, title, content, keep_revision, now)
+            draft = c.execute("SELECT content FROM drafts WHERE chapter_id=?", (chapter_id,)).fetchone()
             c.execute("UPDATE chapters SET title=?, content=?, is_info=?, updated_at=? WHERE id=?",
                       (title, content, int(is_info), now, chapter_id))
             c.execute("DELETE FROM drafts WHERE chapter_id=?", (chapter_id,))    # saved: no longer needed
             c.execute("UPDATE books SET updated_at=? WHERE id=(SELECT book_id FROM chapters WHERE id=?)",
                       (now, chapter_id))
         self.pending -= image_refs(content)
-        self.gc_images()
+        self.gc_images(image_refs(old_text) | dropped | image_refs(draft["content"] if draft else ""))
 
     def _keep_revision(self, c: sqlite3.Connection, chapter_id: str, title: str, content: str,
-                       force: bool, now: float) -> None:
+                       force: bool, now: float) -> set[str]:
+        """Maybe keep the chapter's current text as a revision, thinning old ones. Returns the
+        picture ids the thinned-out revisions referred to (they may be garbage now)."""
         old = c.execute("SELECT title, content, is_info, updated_at FROM chapters WHERE id=?",
                         (chapter_id,)).fetchone()
         if old is None or (old["title"] == title and old["content"] == content):
-            return
+            return set()
         if not old["content"].strip():
-            return                      # nothing worth going back to
+            return set()                # nothing worth going back to
         last = c.execute("SELECT title, content, saved_at FROM chapter_revisions WHERE chapter_id=? "
                          "ORDER BY saved_at DESC, id DESC LIMIT 1", (chapter_id,)).fetchone()
         if last and last["title"] == old["title"] and last["content"] == old["content"]:
-            return                      # already kept
+            return set()                # already kept
         due = last is None or old["updated_at"] - last["saved_at"] >= REVISION_GAP
         if not (force or due or _big_change(old["content"], content)):
-            return
+            return set()
         c.execute("INSERT INTO chapter_revisions (chapter_id, title, content, is_info, saved_at) "
                   "VALUES (?,?,?,?,?)", (chapter_id, old["title"], old["content"], old["is_info"],
                                          old["updated_at"]))
         stamps = [(r["id"], r["saved_at"]) for r in c.execute(
             "SELECT id, saved_at FROM chapter_revisions WHERE chapter_id=?", (chapter_id,))]
         keep = thin_revisions(stamps, now)
-        c.executemany("DELETE FROM chapter_revisions WHERE id=?", [(i,) for i, _ in stamps if i not in keep])
+        gone = [(i,) for i, _ in stamps if i not in keep]
+        refs: set[str] = set()
+        for (i,) in gone:
+            refs |= image_refs(c.execute("SELECT content FROM chapter_revisions WHERE id=?", (i,)).fetchone()[0])
+        c.executemany("DELETE FROM chapter_revisions WHERE id=?", gone)
+        return refs
 
     def list_revisions(self, chapter_id: str) -> list[Revision]:
         """A chapter's earlier versions, newest first."""
@@ -541,9 +551,10 @@ class Store:
                          r["saved_at"]) for r in rows]
 
     def clear_revisions(self, chapter_id: str) -> None:
+        refs = self._refs_in("SELECT content FROM chapter_revisions WHERE chapter_id=?", chapter_id)
         with self.transaction() as c:
             c.execute("DELETE FROM chapter_revisions WHERE chapter_id=?", (chapter_id,))
-        self.gc_images()
+        self.gc_images(refs)
 
     # ── drafts (crash recovery) ────────────────────────────────
     def save_draft(self, chapter_id: str, title: str, content: str, is_info: bool,
@@ -571,13 +582,16 @@ class Store:
             return
         with self.transaction() as c:
             c.execute("DELETE FROM drafts WHERE chapter_id=?", (chapter_id,))
-        self.gc_images()
+        self.gc_images(image_refs(draft.content) if draft else set())
 
     def delete_chapter(self, chapter_id: str) -> None:
+        refs = self._refs_in("SELECT content FROM chapters WHERE id=:id UNION ALL "
+                             "SELECT content FROM chapter_revisions WHERE chapter_id=:id UNION ALL "
+                             "SELECT content FROM drafts WHERE chapter_id=:id", chapter_id)
         with self.transaction() as c:
             c.execute("DELETE FROM meta WHERE key=?", ("pref.read." + chapter_id,))
             c.execute("DELETE FROM chapters WHERE id=?", (chapter_id,))
-        self.gc_images()
+        self.gc_images(refs)
 
     def reorder_chapters(self, book_id: str, ordered_ids: Iterable[str]) -> None:
         with self.transaction() as c:
@@ -603,11 +617,39 @@ class Store:
 
     def discard_pending(self, ids: Iterable[str]) -> None:
         """Forget about uploads from a cancelled session and delete them if unused."""
-        self.pending -= set(ids)
-        self.gc_images()
+        ids = set(ids)
+        self.pending -= ids
+        self.gc_images(ids)
 
-    def gc_images(self) -> int:
-        """Delete images no chapter, revision, draft or cover refers to. Returns count removed."""
+    def _refs_in(self, query: str, key: str) -> set[str]:
+        refs: set[str] = set()
+        for row in self._conn.execute(query, {"id": key} if ":id" in query else (key,)):
+            refs |= image_refs(row[0])
+        return refs
+
+    def _referenced(self, image_id: str) -> bool:
+        """Does anything (text, revision, draft, cover or canvas card) refer to this picture?"""
+        return self._conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM chapters WHERE instr(content, :ref)) "
+            "OR EXISTS(SELECT 1 FROM chapter_revisions WHERE instr(content, :ref)) "
+            "OR EXISTS(SELECT 1 FROM drafts WHERE instr(content, :ref)) "
+            "OR EXISTS(SELECT 1 FROM books WHERE cover_id = :id) "
+            "OR EXISTS(SELECT 1 FROM canvas_cards WHERE kind = 'image' AND ref = :id)",
+            {"ref": "img:" + image_id, "id": image_id}).fetchone()[0] == 1
+
+    def gc_images(self, candidates: Iterable[str] | None = None) -> int:
+        """Delete images no chapter, revision, draft, cover or canvas refers to. Returns count removed.
+
+        With ``candidates`` only those are checked: the cheap way after a change that can only have
+        orphaned them. (The check errs towards keeping: ``img:<id>`` anywhere in the text counts.)
+        Without, every image in the library is — done at startup, so nothing is missed for long."""
+        if candidates is not None:
+            doomed = [(i,) for i in set(candidates) - self.pending
+                      if i and not self._referenced(i)]
+            if doomed:
+                with self.transaction() as c:
+                    c.executemany("DELETE FROM images WHERE id=?", doomed)
+            return len(doomed)
         keep = set(self.pending)
         for row in self._conn.execute("SELECT content FROM chapters UNION ALL "
                                       "SELECT content FROM chapter_revisions UNION ALL "
@@ -646,10 +688,12 @@ class Store:
                       (title.strip() or "Untitled Canvas", _now(), canvas_id))
 
     def delete_canvas(self, canvas_id: str) -> None:
+        refs = {r[0] for r in self._conn.execute(
+            "SELECT ref FROM canvas_cards WHERE canvas_id=? AND kind='image' AND ref IS NOT NULL", (canvas_id,))}
         with self.transaction() as c:
             c.execute("DELETE FROM meta WHERE key=?", ("pref.canvas.view." + canvas_id,))
             c.execute("DELETE FROM canvases WHERE id=?", (canvas_id,))
-        self.gc_images()
+        self.gc_images(refs)
 
     def put_canvas(self, canvas_id: str, title: str, updated_at: float, cards: list[Card],
                    links: list[Link]) -> bool:
@@ -767,6 +811,18 @@ class Store:
             c.execute("INSERT INTO canvas_links VALUES (?,?,?,?,?)", (link.id, canvas_id, src, dst, link.label))
             self._touch(c, canvas_id)
         return link
+
+    def reverse_link(self, link_id: str) -> bool:
+        """Point a connection the other way. False (and nothing changes) if the cards are already
+        connected that way too — reversing would only repeat that connection."""
+        with self.transaction() as c:
+            row = c.execute("SELECT canvas_id, src, dst FROM canvas_links WHERE id=?", (link_id,)).fetchone()
+            if row is None or c.execute("SELECT 1 FROM canvas_links WHERE src=? AND dst=?",
+                                        (row["dst"], row["src"])).fetchone():
+                return False
+            c.execute("UPDATE canvas_links SET src=?, dst=? WHERE id=?", (row["dst"], row["src"], link_id))
+            self._touch(c, row["canvas_id"])
+        return True
 
     def set_link_label(self, link_id: str, label: str) -> None:
         with self.transaction() as c:

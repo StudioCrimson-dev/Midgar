@@ -23,6 +23,25 @@
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="4.3.5" date="2026-12-25">
+      <description>
+        <p>Faster, lighter and more reliable.</p>
+        <ul>
+          <li>PDFs without a table of contents open again.</li>
+          <li>Long PDFs open and scroll much faster: thumbnails are drawn only when they come into view.</li>
+          <li>Closing books, chapters, PDFs and canvases now frees their memory and background processes,
+          so Midgar no longer slows down and grows the longer it runs.</li>
+          <li>Typing in long chapters is smoother.</li>
+          <li>Saving no longer scans the whole library for unused pictures, and pictures you remove are
+          cleaned up reliably, including replaced book covers.</li>
+          <li>Undo for deleted canvas cards and arrows still works after you leave the canvas, and can't
+          fail by restoring something twice. Reversing an arrow that already exists both ways now
+          explains why instead of failing.</li>
+          <li>Indenting or quoting a selection no longer touches the line after it.</li>
+          <li>Exported folders with the same name are numbered (2), (3)… instead of (2) (2).</li>
+        </ul>
+      </description>
+    </release>
     <release version="4.2.0" date="2026-12-21">
       <description>
         <p>Back up your canvases on their own: all of them, or one at a time, and restore them without

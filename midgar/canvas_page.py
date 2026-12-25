@@ -17,7 +17,8 @@ from .canvas_view import CanvasView, draw_thumbnail, _accent  # noqa: E402
 from .images import prepare_image  # noqa: E402
 from .store import word_count  # noqa: E402
 from .transfer import safe_name  # noqa: E402
-from .ui import CANVAS_BACKUP_FILTER, IMAGE_FILTER, confirm, pick_files, pick_save, plural, read_file, shortcut  # noqa: E402
+from .ui import (CANVAS_BACKUP_FILTER, IMAGE_FILTER, add_controller, clear_children, confirm,  # noqa: E402
+                 pick_files, pick_save, plural, read_file, release_when_gone, shortcut)
 
 THUMB_W, THUMB_H = 236, 160
 CHAPTER_W, CHAPTER_H = 260, 180
@@ -137,7 +138,7 @@ class CanvasTile(Gtk.Box):
         self._popover.set_parent(self)
         click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
         click.connect("pressed", self._on_context)
-        self.add_controller(click)
+        add_controller(self, click)
 
     def _on_context(self, _g, _n, x, y):
         rect = Gdk.Rectangle()
@@ -196,9 +197,12 @@ class CanvasesPage(Adw.NavigationPage):
         self.set_child(bp_bin)
         self.connect("showing", lambda *_a: self.reload())
 
+    def teardown(self):
+        clear_children(self.flow)
+
     def reload(self):
         canvases = self.store.list_canvases()
-        self.flow.remove_all()
+        clear_children(self.flow)
         for c in canvases:
             self.flow.append(CanvasTile(self, c))
         self.stack.set_visible_child_name("grid" if canvases else "empty")
@@ -315,6 +319,7 @@ class ChapterPicker(Adw.Dialog):
         tv = Adw.ToolbarView(content=page)
         tv.add_top_bar(Adw.HeaderBar())
         self.set_child(tv)
+        self.connect("closed", lambda *_a: release_when_gone(self))
 
     def _pick(self, ids, chain):
         self.close()
@@ -385,7 +390,7 @@ class CanvasPage(Adw.NavigationPage):
                               halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
         self.hint.add_css_class("dim-label")
         self.hint.add_css_class("canvas-hint")
-        overlay = Gtk.Overlay(child=self.view)
+        self._overlay = overlay = Gtk.Overlay(child=self.view)
         overlay.add_overlay(self.hint)
 
         tv = Adw.ToolbarView(content=overlay)
@@ -421,6 +426,11 @@ class CanvasPage(Adw.NavigationPage):
         self.connect("showing", lambda *_a: self._on_showing())
         self.connect("shown", lambda *_a: self.view.grab_focus())
         self.connect("hiding", lambda *_a: self._on_hiding())
+
+    def teardown(self):
+        """Called once the page has been closed: free the board and its cards."""
+        self._overlay.set_child(None)
+        self.view.run_dispose()
 
     # ── showing / hiding ──
     def _on_showing(self):
@@ -520,9 +530,14 @@ class CanvasPage(Adw.NavigationPage):
     def open_chapter(self, chapter_id: str):
         self.win.open_chapter_from_canvas(chapter_id)
 
-    def undo_toast(self, message: str, undo: Callable[[], None]):
-        toast = Adw.Toast(title=message, button_label="Undo", timeout=6)
-        toast.connect("button-clicked", lambda *_a: (undo(), self._update_counts()))
+    def undo_toast(self, message: str, undo: Callable[[], None] | None):
+        """A toast; with ``undo``, one with an Undo button (which may be pressed after leaving the
+        canvas — ``undo`` must cope with that)."""
+        if undo is None:
+            self.win.toast(message)
+            return
+        toast = Adw.Toast(title=GLib.markup_escape_text(message), button_label="Undo", timeout=6)
+        toast.connect("button-clicked", lambda *_a: undo())
         self.win.toasts.add_toast(toast)
         self._update_counts()
 

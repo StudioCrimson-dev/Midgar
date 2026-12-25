@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import re
+import sqlite3
 from typing import Callable
 
 import cairo
@@ -23,7 +24,7 @@ gi.require_version("PangoCairo", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango, PangoCairo  # noqa: E402
 
 from .store import CARD_COLORS, CARD_MIN_H, CARD_MIN_W, Card, Link, plain_text, word_count  # noqa: E402
-from .ui import plural  # noqa: E402
+from .ui import add_controller, plural  # noqa: E402
 
 GRID = 24                   # board units between grid dots; cards snap to half of it
 SNAP = GRID // 2
@@ -78,10 +79,10 @@ class CardWidget(Gtk.Widget):
         self.stack.allocate(width, max(height, need), baseline, None)
 
     def do_dispose(self):
-        if self._save_id:
+        if getattr(self, "_save_id", 0):
             GLib.source_remove(self._save_id)
             self._save_id = 0
-        if self.stack is not None:
+        if getattr(self, "stack", None) is not None:
             self.stack.unparent()
             self.stack = None
         Gtk.Widget.do_dispose(self)
@@ -194,10 +195,12 @@ class CardWidget(Gtk.Widget):
         if self._save_id:
             GLib.source_remove(self._save_id)
         self._save_text()
-        sw = self.stack.get_child_by_name("edit")
+        sw, editor = self.stack.get_child_by_name("edit"), self.editor
         self.editor = None
         self.stack.set_visible_child_name("view")
         self.stack.remove(sw)
+        sw.run_dispose()                # a text view lives on until it is disposed
+        editor.run_dispose()
         self.remove_css_class("editing")
         self.refresh()
 
@@ -237,6 +240,7 @@ class CanvasView(Gtk.Widget):
         self._link_to: tuple[float, float] | None = None
         self._band: tuple[float, float, float, float] | None = None
         self._chapters: dict[str, tuple | None] = {}
+        self._order: list[Card] | None = None     # cards back to front; None when it must be worked out
         self.on_view_changed: Callable[[], None] | None = None
         self._install_controllers()
         self._install_actions()
@@ -250,9 +254,13 @@ class CanvasView(Gtk.Widget):
         self.fixed.allocate(width, height, baseline, None)
 
     def do_dispose(self):
-        if self.fixed is not None:
+        # may run more than once (and again at finalize, after the attributes were dropped)
+        if getattr(self, "fixed", None) is not None:
             self.fixed.unparent()
             self.fixed = None
+        if getattr(self, "_menu", None) is not None:
+            self._menu.unparent()
+            self._menu = None
         Gtk.Widget.do_dispose(self)
 
     # ── data ──
@@ -266,6 +274,7 @@ class CanvasView(Gtk.Widget):
             self.fixed.remove(w)
         self.widgets.clear()
         self.cards = {k.id: k for k in self.store.list_cards(self.canvas_id)}
+        self._order = None
         self.links = self.store.list_links(self.canvas_id)
         self.selected &= set(self.cards)
         if self.selected_link not in {ln.id for ln in self.links}:
@@ -296,8 +305,10 @@ class CanvasView(Gtk.Widget):
         self.store.update_cards(cards)
 
     def ordered(self) -> list[Card]:
-        """Back to front."""
-        return sorted(self.cards.values(), key=lambda k: k.z)
+        """Back to front. (Cached: hit testing asks on every pointer motion.)"""
+        if self._order is None:
+            self._order = sorted(self.cards.values(), key=lambda k: k.z)
+        return self._order
 
     # ── coordinates ──
     def to_screen(self, x: float, y: float) -> tuple[float, float]:
@@ -365,6 +376,7 @@ class CanvasView(Gtk.Widget):
                  ref: str | None = None, select: bool = True) -> Card:
         card = self.store.add_card(self.canvas_id, kind, self._snap(x), self._snap(y), w, h, text, ref)
         self.cards[card.id] = card
+        self._order = None
         self._add_widget(card)
         if select:
             self.select({card.id})
@@ -385,7 +397,7 @@ class CanvasView(Gtk.Widget):
             self.links.remove(link)
             self.selected_link = None
             self.queue_draw()
-            self.on_undo_toast("Connection deleted", lambda: self._undo(cards=[], links=[link]))
+            self.on_undo_toast("Connection deleted", self._undo_with(self.store, [], [link]))
             return
         if not self.selected:
             return
@@ -393,16 +405,27 @@ class CanvasView(Gtk.Widget):
         for k in cards:
             self.fixed.remove(self.widgets.pop(k.id))
             self.cards.pop(k.id, None)
+        self._order = None
         gone = {k.id for k in cards}
         self.links = [ln for ln in self.links if ln.src not in gone and ln.dst not in gone]
         self.selected.clear()
         self.queue_draw()
-        self.on_undo_toast(f"{plural(len(cards), 'card')} deleted", lambda: self._undo(cards, links))
+        self.on_undo_toast(f"{plural(len(cards), 'card')} deleted", self._undo_with(self.store, cards, links))
 
-    def _undo(self, cards: list[Card], links: list[Link]):
-        self.store.restore_cards(cards, links)
-        self.reload()
-        self.select({k.id for k in cards})
+    def _undo_with(self, store, cards: list[Card], links: list[Link]) -> Callable[[], None]:
+        """Undo for a deletion. It may run after the canvas was closed (the toast stays a few
+        seconds), when this view is gone: the library is put right all the same."""
+        def undo():
+            try:
+                store.restore_cards(cards, links)
+            except sqlite3.IntegrityError:          # the canvas itself was deleted meanwhile
+                return
+            if getattr(self, "fixed", None) is not None:      # still on screen
+                self.reload()
+                self.select({k.id for k in cards})
+                if self.on_view_changed:
+                    self.on_view_changed()
+        return undo
 
     # ── selection ──
     def select(self, ids: set[str], link: str | None = None):
@@ -413,14 +436,21 @@ class CanvasView(Gtk.Widget):
         self.queue_draw()
 
     def raise_cards(self, ids, front: bool = True):
-        others = [k for k in self.ordered() if k.id not in ids]
-        moved = [k for k in self.ordered() if k.id in ids]
+        current = self.ordered()
+        others = [k for k in current if k.id not in ids]
+        moved = [k for k in current if k.id in ids]
         order = others + moved if front else moved + others
+        if [k.id for k in order] == [k.id for k in current]:
+            return          # already there: pressing a card mustn't rewrite every card on the canvas
+        changed = []
         for z, k in enumerate(order, 1):
-            k.z = z
+            if k.z != z:
+                k.z = z
+                changed.append(k)
+        self._order = order
         for k in order:
             self.widgets[k.id].insert_before(self.fixed, None)
-        self.save(order)
+        self.save(changed)
 
     # ── hit testing (screen coordinates) ──
     def card_at(self, sx: float, sy: float) -> str | None:
@@ -609,28 +639,28 @@ class CanvasView(Gtk.Widget):
         drag.connect("drag-begin", self._on_drag_begin)
         drag.connect("drag-update", self._on_drag_update)
         drag.connect("drag-end", self._on_drag_end)
-        self.add_controller(drag)
+        add_controller(self, drag)
         pan = Gtk.GestureDrag(button=Gdk.BUTTON_MIDDLE)
         pan.connect("drag-begin", lambda *_a: setattr(self, "_mid", list(self.pan)))
         pan.connect("drag-update", lambda _g, dx, dy: self.set_view(self._mid[0] + dx, self._mid[1] + dy, self.zoom))
-        self.add_controller(pan)
+        add_controller(self, pan)
         click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY, propagation_phase=Gtk.PropagationPhase.CAPTURE)
         click.connect("pressed", self._on_pressed)
-        self.add_controller(click)
+        add_controller(self, click)
         scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
         scroll.connect("scroll", self._on_scroll)
-        self.add_controller(scroll)
+        add_controller(self, scroll)
         motion = Gtk.EventControllerMotion()
         motion.connect("motion", self._on_motion)
         motion.connect("leave", lambda *_a: self._set_hover(None))
-        self.add_controller(motion)
+        add_controller(self, motion)
         pinch = Gtk.GestureZoom()
         pinch.connect("begin", lambda *_a: setattr(self, "_pinch", self.zoom))
         pinch.connect("scale-changed", self._on_pinch)
-        self.add_controller(pinch)
+        add_controller(self, pinch)
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._on_key)
-        self.add_controller(keys)
+        add_controller(self, keys)
 
     def _editing_hit(self, sx, sy) -> bool:
         return bool(self.editing) and self.card_at(sx, sy) == self.editing
@@ -950,13 +980,12 @@ class CanvasView(Gtk.Widget):
         link = next((ln for ln in self.links if ln.id == self.selected_link), None)
         if not link:
             return
-        self.store.delete_link(link.id)
-        self.links.remove(link)
-        new = self.store.add_link(self.canvas_id, link.dst, link.src, link.label)
-        if new:
-            self.links.append(new)
-            self.selected_link = new.id
-        self.queue_draw()
+        # (deleting and re-adding it lost the connection when the reverse one already existed)
+        if self.store.reverse_link(link.id):
+            link.src, link.dst = link.dst, link.src
+            self.queue_draw()
+        else:
+            self.on_undo_toast("These cards are already connected the other way too", None)
 
     def edit_link_label(self, link_id: str, sx: float, sy: float):
         link = next((ln for ln in self.links if ln.id == link_id), None)
@@ -974,8 +1003,9 @@ class CanvasView(Gtk.Widget):
         pop.set_pointing_to(rect)
 
         def done(*_a):
-            if link in self.links:
-                link.label = entry.get_text().strip()
+            label = entry.get_text().strip()
+            if link in self.links and label != link.label:      # Enter, then closing: save once
+                link.label = label
                 self.store.set_link_label(link.id, link.label)
                 self.queue_draw()
             pop.popdown()

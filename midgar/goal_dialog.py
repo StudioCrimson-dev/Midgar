@@ -9,7 +9,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gtk, Pango, PangoCairo  # noqa: E402
 
 from .canvas_view import _accent  # noqa: E402
-from .ui import plural  # noqa: E402
+from .ui import plural, release_when_gone  # noqa: E402
 
 DAYS = 14
 
@@ -57,6 +57,7 @@ class GoalDialog(Adw.Dialog):
         tv.add_top_bar(Adw.HeaderBar())
         self.set_child(tv)
         self._refresh()
+        self.connect("closed", lambda *_a: release_when_gone(self))
 
     def _changed(self):
         self.store.set_setting("goal.daily", str(int(self.spin.get_value())))

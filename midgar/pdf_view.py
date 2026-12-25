@@ -12,6 +12,7 @@ Poppler never runs JavaScript in PDFs and never fetches anything from the networ
 
 from __future__ import annotations
 
+import bisect
 import math
 import os
 import tempfile
@@ -27,7 +28,7 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gtk, Pango, Poppler  # noqa: E402
 
 from .attachments import PDF_MIME  # noqa: E402
-from .ui import shortcut  # noqa: E402
+from .ui import add_controller, clear_children, shortcut  # noqa: E402
 
 PAGE_GAP = 18
 MARGIN = 24
@@ -138,10 +139,10 @@ class PageWidget(Gtk.Widget):
         drag.connect("drag-begin", self._drag_begin)
         drag.connect("drag-update", self._drag_update)
         drag.connect("drag-end", self._drag_end)
-        self.add_controller(drag)
+        add_controller(self, drag)
         motion = Gtk.EventControllerMotion()
         motion.connect("motion", self._motion)
-        self.add_controller(motion)
+        add_controller(self, motion)
         self._drag_start = (0.0, 0.0)
         self._dragged = False
 
@@ -310,6 +311,9 @@ class PdfView(Gtk.Box):
         self._last_width = 0
         self._thumb_widgets: list[Gtk.Picture] = []
         self._thumbs_rendered: set[int] = set()
+        # page positions, worked out once per layout: (last page's bounds, tops, bottoms, ends)
+        self._spans: tuple | None = None
+        self._later_ids: dict[str, int] = {}
         self.add_css_class("pdf-view")
 
         self._build_toolbar()
@@ -323,18 +327,19 @@ class PdfView(Gtk.Box):
         self.vadj = self.scroller.get_vadjustment()
         self.vadj.connect("value-changed", lambda *_a: self._on_scrolled())
         self.vadj.connect("changed", lambda *_a: self._on_scrolled())
-        # GTK has no "resized" signal; a per-frame check is cheap and keeps "fit width" fitted.
-        self.scroller.add_tick_callback(lambda *_a: (self._on_resized(), True)[1])
+        # GTK has no "resized" signal, but the scroller's horizontal adjustment is set to the
+        # viewport's width whenever it changes (a per-frame tick kept the frame clock running).
+        self.scroller.get_hadjustment().connect("changed", lambda *_a: self._later("resized", self._on_resized))
         self.pages_box.set_focusable(True)
 
         zoom_scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
         zoom_scroll.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         zoom_scroll.connect("scroll", self._on_ctrl_scroll)
-        self.scroller.add_controller(zoom_scroll)
+        add_controller(self.scroller, zoom_scroll)
         pinch = Gtk.GestureZoom()
         pinch.connect("begin", lambda *_a: setattr(self, "_pinch_base", self.zoom))
         pinch.connect("scale-changed", lambda _g, s: self.set_zoom(self._pinch_base * s, keep_anchor=True))
-        self.scroller.add_controller(pinch)
+        add_controller(self.scroller, pinch)
 
         # sidebar: thumbnails | outline
         self.thumbs = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
@@ -342,6 +347,8 @@ class PdfView(Gtk.Box):
         self.thumbs.connect("row-activated", lambda _l, row: self.go_to_page(row.get_index()))
         thumbs_scroll = Gtk.ScrolledWindow(child=self.thumbs, hscrollbar_policy=Gtk.PolicyType.NEVER)
         thumbs_scroll.get_vadjustment().connect("value-changed", lambda *_a: self._render_visible_thumbs())
+        # once the thumbnails are laid out (or the list changes size), render the ones in view
+        thumbs_scroll.get_vadjustment().connect("changed", lambda *_a: self._later("thumbs", self._render_visible_thumbs))
         self.thumbs_scroll = thumbs_scroll
         self.outline = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.outline.add_css_class("navigation-sidebar")
@@ -378,6 +385,16 @@ class PdfView(Gtk.Box):
                           ("<Control>Home", lambda: self.go_to_page(0)),
                           ("<Control>End", lambda: self.go_to_page(len(self.pages) - 1))):
             shortcut(self, accel, fn)
+
+    def _later(self, key: str, fn) -> None:
+        """Run ``fn`` once at the next idle moment, however often this is asked before then.
+        (Adjustments change in the middle of a layout; the pages are only placed after it.)"""
+        if key not in self._later_ids:
+            def run():
+                del self._later_ids[key]
+                fn()
+                return False
+            self._later_ids[key] = GLib.idle_add(run)
 
     # ── building blocks ──────────────────────────────────────────
     def _build_toolbar(self):
@@ -551,14 +568,16 @@ class PdfView(Gtk.Box):
             self._render_source = 0
         self._render_queue.clear()
         self._textures.clear()
-        child = self.pages_box.get_first_child()
-        while child:
-            nxt = child.get_next_sibling()
-            self.pages_box.remove(child)
-            child = nxt
+        for p in self.pages:
+            p.drop_texture()                # the old document's pages go now, not at the next GC
+        clear_children(self.pages_box)
         self.pages = []
-        self.thumbs.remove_all()
-        self.outline.remove_all()
+        self._spans = None
+        for source in self._later_ids.values():
+            GLib.source_remove(source)
+        self._later_ids.clear()
+        clear_children(self.thumbs)
+        clear_children(self.outline)
         self._thumb_widgets = []
         self._thumbs_rendered.clear()
         self.matches, self.match_index, self.selection = [], -1, None
@@ -626,7 +645,12 @@ class PdfView(Gtk.Box):
                 if not it.next():
                     break
 
-        walk(Poppler.IndexIter.new(self.doc), 0)
+        try:
+            # NULL (no outline) comes back as None in older PyGObject, a TypeError in newer ones
+            root = Poppler.IndexIter.new(self.doc)
+        except TypeError:
+            root = None
+        walk(root, 0)
         if not added:
             empty = Gtk.Label(label="This PDF has no outline.", wrap=True, margin_top=24, margin_start=12, margin_end=12)
             empty.add_css_class("dim-label")
@@ -646,7 +670,7 @@ class PdfView(Gtk.Box):
             GLib.idle_add(lambda: (self._render_visible_thumbs(), False)[1])
 
     def _render_visible_thumbs(self):
-        if not self.doc or not self.paned.get_start_child().get_visible():
+        if not getattr(self, "doc", None) or not self.paned.get_start_child().get_visible():
             return
         adj = self.thumbs_scroll.get_vadjustment()
         top, bottom = adj.get_value() - 300, adj.get_value() + adj.get_page_size() + 300
@@ -654,8 +678,15 @@ class PdfView(Gtk.Box):
             if i in self._thumbs_rendered:
                 continue
             ok, bounds = pic.compute_bounds(self.thumbs)
-            if ok and (bounds.get_y() > bottom or bounds.get_y() + bounds.get_height() < top) and i > 3:
-                continue
+            if i > 3:
+                # Before the list is laid out every thumbnail seems to be at the top, "in view":
+                # rendering them all then froze the app on a long PDF. Wait for the layout.
+                if not ok or bounds.get_height() <= 0:
+                    continue
+                if bounds.get_y() > bottom:
+                    break                       # the rest are further down
+                if bounds.get_y() + bounds.get_height() < top:
+                    continue
             tex, _ = page_texture(self.pages[i].page, 110 * self.get_scale_factor() / self.pages[i].w_pt)
             pic.set_paintable(tex)
             self._thumbs_rendered.add(i)
@@ -753,7 +784,7 @@ class PdfView(Gtk.Box):
 
         def apply():
             i, frac = anchor
-            span = self._page_span(i)
+            span = self._page_span(i) if getattr(self, "pages", None) else None
             if span:
                 self.vadj.set_value(span[0] + frac * span[1])
             return False
@@ -761,25 +792,47 @@ class PdfView(Gtk.Box):
         GLib.idle_add(apply)
 
     # ── navigation ───────────────────────────────────────────────
+    def _layout(self) -> tuple | None:
+        """Every page's place, (tops, bottoms, ends) in scroll coordinates; None before the pages
+        are laid out. Measuring all pages on every scroll step was slow for long PDFs, so this is
+        kept until the layout changes — which moves (or resizes) the last page."""
+        if not self.pages:
+            return None
+        ok, b = self.pages[-1].compute_bounds(self.pages_box)
+        if not ok or b.get_height() <= 0:
+            return None
+        key = (b.get_y(), b.get_height())
+        if self._spans is None or self._spans[0] != key:
+            tops, bottoms = [], []
+            for p in self.pages:
+                ok, pb = p.compute_bounds(self.pages_box)
+                if not ok:
+                    return None
+                tops.append(pb.get_y() + MARGIN)
+                bottoms.append(pb.get_y() + MARGIN + pb.get_height())
+            self._spans = (key, tops, bottoms, [y + PAGE_GAP / 2 for y in bottoms])
+        return self._spans[1:]
+
     def _page_span(self, i: int) -> tuple[float, float] | None:
         """(top, height) of page ``i`` in scroll coordinates."""
-        ok, b = self.pages[i].compute_bounds(self.pages_box)
-        return (b.get_y() + MARGIN, b.get_height()) if ok else None
+        lay = self._layout()
+        return (lay[0][i], lay[1][i] - lay[0][i]) if lay else None
 
     def _page_at(self, y: float) -> int:
-        for i in range(len(self.pages)):
-            span = self._page_span(i)
-            if span and y < span[0] + span[1] + PAGE_GAP / 2:
-                return i
-        return max(0, len(self.pages) - 1)
+        lay = self._layout()
+        if lay is None:
+            return min(self._current_page, max(0, len(self.pages) - 1))
+        return min(bisect.bisect_right(lay[2], y), len(self.pages) - 1)
 
-    def go_to_page(self, index: int, y_pt: float | None = None, animate: bool = True):
-        if not self.pages:
+    def go_to_page(self, index: int, y_pt: float | None = None, animate: bool = True, _tries: int = 0):
+        if not getattr(self, "pages", None):    # nothing open (or the view was closed meanwhile)
             return
         index = max(0, min(index, len(self.pages) - 1))
         span = self._page_span(index)
         if not span:
-            GLib.idle_add(lambda: (self.go_to_page(index, y_pt, animate), False)[1])
+            # not laid out yet: try again shortly (not forever — e.g. if the view is never shown)
+            if _tries < 100:
+                GLib.timeout_add(20, lambda: (self.go_to_page(index, y_pt, animate, _tries + 1), False)[1])
             return
         y = span[0] - 10 if y_pt is None else span[0] + y_pt * self.zoom - 40
         self.vadj.set_value(max(0.0, y))
@@ -810,11 +863,13 @@ class PdfView(Gtk.Box):
         top = self.vadj.get_value()
         self._set_current(self._page_at(top + self.vadj.get_page_size() * 0.35))
         # pages near the viewport get rendered; far-away textures are freed
+        lay = self._layout()
+        if lay is None:
+            return
+        tops, bottoms, _ends = lay
         bottom = top + self.vadj.get_page_size()
-        for i, p in enumerate(self.pages):
-            span = self._page_span(i)
-            if span and span[0] + span[1] > top - 800 and span[0] < bottom + 800:
-                p.queue_draw()
+        for p in self.pages[bisect.bisect_right(bottoms, top - 800):bisect.bisect_left(tops, bottom + 800)]:
+            p.queue_draw()
 
     def follow(self, action):
         if action is None:
@@ -1045,6 +1100,17 @@ class PdfView(Gtk.Box):
     def close(self):
         self._save_position()
 
+    def teardown(self):
+        """Let go of the document, its rendered pages and pending work (the page showing it closed)."""
+        self._save_position()
+        for attr in ("_save_source", "_search_source"):
+            if getattr(self, attr):
+                GLib.source_remove(getattr(self, attr))
+                setattr(self, attr, 0)
+        self._search_gen += 1
+        self._clear()
+        self.doc, self.data, self.attachment_id = None, b"", None
+
 
 class PdfPage(Adw.NavigationPage):
     """A PDF embedded in a chapter, opened on its own (Back returns to where you were)."""
@@ -1061,3 +1127,6 @@ class PdfPage(Adw.NavigationPage):
         tv.add_top_bar(header)
         self.set_child(tv)
         self.connect("hiding", lambda *_a: self.view.close())
+
+    def teardown(self):
+        self.view.teardown()

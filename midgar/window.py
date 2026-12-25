@@ -22,7 +22,7 @@ from .store import LibraryError  # noqa: E402
 from .pdf_view import PdfPage, document_title  # noqa: E402
 from .transfer import export_zip, import_markdown, import_pdfs, import_zip, safe_name  # noqa: E402
 from .ui import (BACKUP_FILTER, MARKDOWN_FILTER, PDF_FILTER, ZIP_FILTER, confirm, pick_files,  # noqa: E402
-                 pick_save, plural, read_file)
+                 pick_save, plural, read_file, release_when_gone)
 
 SHORTCUTS = [
     ("General", [("Ctrl+N", "New book (new canvas in Canvases)"), ("Ctrl+Shift+C", "Switch between Library and Canvases"),
@@ -61,6 +61,7 @@ class MainWindow(Adw.ApplicationWindow):
             self.maximize()
 
         self.nav = Adw.NavigationView()
+        self.nav.connect("popped", lambda _n, page: release_when_gone(page))     # frees it; see ui.py
         self.toasts = Adw.ToastOverlay(child=self.nav)
         self.set_content(self.toasts)
         self.library = LibraryPage(self)

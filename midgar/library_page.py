@@ -10,7 +10,7 @@ gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango  # noqa: E402
 
-from .ui import confirm, counts_label, plural  # noqa: E402
+from .ui import add_controller, clear_children, confirm, counts_label, plural  # noqa: E402
 
 COVER_W, COVER_H = 156, 234
 
@@ -149,22 +149,22 @@ class BookCard(Gtk.Box):
         self._popover.set_parent(self)
         click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
         click.connect("pressed", self._on_context)
-        self.add_controller(click)
+        add_controller(self, click)
         longp = Gtk.GestureLongPress()
         longp.connect("pressed", lambda _g, x, y: self._on_context(None, 1, x, y))
-        self.add_controller(longp)
+        add_controller(self, longp)
 
         # drag-and-drop reordering
         src = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
         src.connect("prepare", lambda *_a: Gdk.ContentProvider.new_for_value(book.id))
         src.connect("drag-begin", self._on_drag_begin)
         src.connect("drag-end", lambda *_a: self.remove_css_class("dragging"))
-        self.add_controller(src)
+        add_controller(self, src)
         tgt = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
         tgt.connect("motion", self._on_motion)
         tgt.connect("leave", lambda *_a: self._clear_drop())
         tgt.connect("drop", self._on_drop)
-        self.add_controller(tgt)
+        add_controller(self, tgt)
 
     def _on_context(self, _g, _n, x, y):
         rect = Gdk.Rectangle()
@@ -351,7 +351,7 @@ class LibraryPage(Adw.NavigationPage):
                   "completed": [b for b in self.visible if b.completed]}
         split = bool(groups["completed"])
         for key, (heading, flow) in self.sections.items():
-            flow.remove_all()
+            clear_children(flow)
             for b in groups[key]:
                 flow.append(BookCard(self, b))
             flow.set_visible(bool(groups[key]))
@@ -400,11 +400,7 @@ class LibraryPage(Adw.NavigationPage):
     def _rebuild_tag_bar(self) -> None:
         tags = self.store.list_tags()
         self.active_tags &= {t.casefold() for t in tags}     # forget tags nobody uses any more
-        child = self.tag_box.get_first_child()
-        while child:
-            nxt = child.get_next_sibling()
-            self.tag_box.remove(child)
-            child = nxt
+        clear_children(self.tag_box)
         self.tag_bar.set_visible(bool(tags))
         if not tags:
             return
@@ -449,7 +445,7 @@ class LibraryPage(Adw.NavigationPage):
                 "grid" if self.visible else "no-match" if self.books else "empty")
             return
         hits = self.store.search(q)
-        self.results.remove_all()
+        clear_children(self.results)
         if not hits:
             self.stack.set_visible_child_name("no-results")
             return

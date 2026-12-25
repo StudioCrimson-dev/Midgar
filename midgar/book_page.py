@@ -12,7 +12,7 @@ from . import attachments  # noqa: E402
 from .library_page import make_cover  # noqa: E402
 from .pdf_view import PdfView  # noqa: E402
 from .reader import ReaderView  # noqa: E402
-from .ui import confirm, counts_label, shortcut  # noqa: E402
+from .ui import add_controller, clear_children, confirm, counts_label, shortcut  # noqa: E402
 
 
 class ChapterRow(Gtk.ListBoxRow):
@@ -44,12 +44,12 @@ class ChapterRow(Gtk.ListBoxRow):
         src.connect("drag-begin", lambda s, _d: (s.set_icon(Gtk.WidgetPaintable(widget=self), 20, 16),
                                                  self.add_css_class("dragging")))
         src.connect("drag-end", lambda *_a: self.remove_css_class("dragging"))
-        self.add_controller(src)
+        add_controller(self, src)
         tgt = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
         tgt.connect("motion", self._on_motion)
         tgt.connect("leave", lambda *_a: self._clear())
         tgt.connect("drop", self._on_drop)
-        self.add_controller(tgt)
+        add_controller(self, tgt)
 
     def _clear(self):
         self.remove_css_class("drop-before")
@@ -189,6 +189,12 @@ class BookPage(Adw.NavigationPage):
         self.connect("showing", lambda *_a: self.reload())
         self.connect("hiding", lambda *_a: self.pdf.close())
 
+    def teardown(self):
+        """Called once the page has been closed (see ui.release_when_gone)."""
+        self.reader.teardown()
+        self.pdf.teardown()
+        clear_children(self.list)
+
     # ── actions & shortcuts ─────────────────────────────────
     def _install_actions(self):
         group = Gio.SimpleActionGroup()
@@ -265,7 +271,7 @@ class BookPage(Adw.NavigationPage):
         self.cover_slot.set_visible(bool(self.book.description or self.book.cover_id))
 
         self.chapters = self.store.list_chapters(self.book_id)
-        self.list.remove_all()
+        clear_children(self.list)
         number = 0
         for ch in self.chapters:
             if not ch.is_info:

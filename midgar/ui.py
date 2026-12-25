@@ -112,13 +112,140 @@ def read_file(f: Gio.File) -> tuple[str, bytes]:
     return f.get_basename() or "file", bytes(data)
 
 
+# ── freeing widgets ─────────────────────────────────────────────
+# A signal handler on a widget's event controller (or on one of its children) that refers back to
+# the widget makes a reference cycle that runs through C, where Python's garbage collector can't
+# follow it: a row, card or page that has left the window would stay in memory for good, together
+# with its WebKit view or rendered PDF pages. Disposing a widget drops its controllers and
+# handlers, which breaks the cycle. Only widgets Midgar itself detached are disposed — never
+# GTK's own internal children, which their parents may still be using.
+
+_MINE = "midgar"        # the name given to every event controller Midgar adds
+
+
+def add_controller(widget: Gtk.Widget, controller: Gtk.EventController) -> Gtk.EventController:
+    """``widget.add_controller(controller)``, marked as Midgar's so it can be removed on teardown."""
+    controller.set_name(_MINE)
+    widget.add_controller(controller)
+    return controller
+
+
+def _drop_controllers(root: Gtk.Widget) -> tuple[list[Gtk.Widget], list[Gtk.Widget]]:
+    """Remove Midgar's event controllers from ``root`` and everything inside it. Returns Midgar's
+    own widgets found inside (outermost first) and the text widgets.
+
+    Disposing a widget leaves its controllers in place, and a controller whose handler refers to
+    its widget keeps that widget alive; removing the controller frees both. GTK's own controllers
+    are left alone (widgets may still use them while they are taken down)."""
+    ours, texts, todo = [], [], [root]
+    while todo:
+        w = todo.pop(0)
+        if w is not root and type(w).__module__.startswith("midgar."):
+            ours.append(w)
+        if isinstance(w, (Gtk.Text, Gtk.TextView)):
+            texts.append(w)
+        mine = [c for c in w.observe_controllers() if c.get_name() == _MINE]
+        for c in mine:
+            w.remove_controller(c)
+        child = w.get_first_child()
+        while child is not None:
+            todo.append(child)
+            child = child.get_next_sibling()
+    return ours, texts
+
+
+def dispose_detached(widget: Gtk.Widget, forget: bool = False) -> None:
+    """Free a widget that is out of its parent: its ``teardown()`` (if it has one) runs, Midgar's
+    controllers inside it are removed and the widget is disposed.
+
+    ``forget`` (for closed pages and dialogs) also drops the Python attributes, the last
+    references into its widget tree, so GTK can free the whole tree. Nothing may use the object
+    afterwards."""
+    if widget.get_parent() is not None:
+        return
+    teardown = getattr(widget, "teardown", None)
+    if teardown is not None:
+        teardown()
+    inner, texts = _drop_controllers(widget)
+    widget.run_dispose()                # unparents its child; GTK frees what nothing else holds
+    if not forget:
+        return
+    widget.__dict__.clear()
+    # Midgar's own widgets inside (a reader, a PDF view…) are held by handlers on their own
+    # children; once GTK has taken them out of the dying tree, dispose them too (outermost first).
+    for w in inner:
+        if w.get_parent() is None:
+            w.run_dispose()
+        w.__dict__.clear()
+    # GTK's text widgets keep themselves alive until they are disposed (and with them any handler
+    # that refers back to a page).
+    for w in texts:
+        if w.get_parent() is None:
+            w.run_dispose()
+
+
+def release_when_gone(widget: Gtk.Widget, tries: int = 80) -> None:
+    """Free ``widget`` once it has left the window (a popped page or a closed dialog, after their
+    closing animation)."""
+    def check():
+        nonlocal tries
+        if widget.get_parent() is None:
+            dispose_detached(widget, forget=True)
+            return False
+        tries -= 1
+        return tries > 0
+
+    GLib.timeout_add(250, check)
+
+
+def clear_children(container: Gtk.Widget) -> None:
+    """Remove every child of a Gtk.ListBox / Gtk.FlowBox / Gtk.Box and free them. Disposal waits
+    for an idle moment: this is often called from a signal handler of one of those children."""
+    old = []
+    child = container.get_first_child()
+    while child is not None:
+        old.append(child)
+        child = child.get_next_sibling()
+    if hasattr(container, "remove_all"):
+        container.remove_all()
+    else:
+        for c in old:
+            container.remove(c)
+    if old:
+        GLib.idle_add(lambda: [dispose_detached(c) for c in old] and False)
+
+
+def follow_style(widget: Gtk.Widget, callback: Callable[[], None], *props: str) -> None:
+    """Call ``callback`` when the light/dark style (or another StyleManager property in ``props``)
+    changes, but only while ``widget`` is in a window.
+
+    The StyleManager lives for the whole run: a handler connected to it for good would keep every
+    closed page (and its WebKit view) alive. So the handlers are connected on realize and dropped on
+    unrealize; on realize ``callback`` also runs, in case the style changed while it was away.
+    """
+    sm = Adw.StyleManager.get_default()
+    names = [p for p in ("dark", *props) if sm.find_property(p) is not None]
+    ids: list[int] = []
+
+    def on_realize(_w):
+        if not ids:
+            ids.extend(sm.connect(f"notify::{p}", lambda *_a: callback()) for p in names)
+            callback()
+
+    def on_unrealize(_w):
+        while ids:
+            sm.disconnect(ids.pop())
+
+    widget.connect("realize", on_realize)
+    widget.connect("unrealize", on_unrealize)
+
+
 def shortcut(widget: Gtk.Widget, accel: str, handler: Callable[[], bool | None],
              scope: Gtk.ShortcutScope = Gtk.ShortcutScope.LOCAL) -> None:
     """Attach a keyboard shortcut handled while focus is inside ``widget``."""
     ctrl = getattr(widget, "_midgar_shortcuts", None)
     if ctrl is None:
-        ctrl = Gtk.ShortcutController(scope=scope)
-        widget.add_controller(ctrl)
+        ctrl = add_controller(widget, Gtk.ShortcutController(scope=scope))
         widget._midgar_shortcuts = ctrl
 
     def cb(*_a):

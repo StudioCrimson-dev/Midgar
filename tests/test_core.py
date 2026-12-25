@@ -339,3 +339,37 @@ def test_version_is_the_same_everywhere():
     assert tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"] == VERSION
     metainfo = next((root / "data").glob("*.metainfo.xml")).read_text()
     assert re.search(r'<release version="([^"]+)"', metainfo)[1] == VERSION
+
+
+def test_pictures_freed_when_edited_out_but_shared_ones_kept(store):
+    b = store.create_book("B")
+    own, shared = store.add_image("image/png", b"1"), store.add_image("image/png", b"2")
+    one = store.create_chapter(b.id, "one", f"![a](img:{own}) ![b](img:{shared})")
+    store.create_chapter(b.id, "two", f"![b](img:{shared})")
+    store.pending.clear()
+    store.update_chapter(one.id, "one", "no pictures now", False)
+    assert store.get_image(own)                  # the revision just kept still shows it
+    store.clear_revisions(one.id)
+    assert store.get_image(own) is None          # nothing else used it
+    assert store.get_image(shared)               # the other chapter still does
+
+
+def test_replaced_cover_is_freed(store):
+    old, new = store.add_image("image/png", b"1"), store.add_image("image/png", b"2")
+    b = store.create_book("B", cover_id=old)
+    store.pending.clear()
+    store.update_book(b.id, "B", "", new)
+    assert store.get_image(old) is None and store.get_image(new)
+
+
+def test_export_folder_names_stay_unique(store, tmp_path):
+    for _ in range(3):
+        store.create_book("Same")
+    dest = tmp_path / "out.zip"
+    store_books = store.list_books()
+    # same title everywhere: the numbered prefixes keep them apart; a single book has none
+    assert export_zip(store, dest) == 3
+    with zipfile.ZipFile(dest) as zf:
+        roots = {n.split("/")[0] for n in zf.namelist()}
+    assert len(roots) == 3
+    assert export_zip(store, dest, [store_books[0].id]) == 1

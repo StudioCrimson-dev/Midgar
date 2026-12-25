@@ -26,6 +26,7 @@ from gi.repository import Adw, Gdk, GLib, Gtk, WebKit  # noqa: E402
 from . import markdown  # noqa: E402
 from .attachments import PDF_MIME  # noqa: E402
 from .images import data_uri  # noqa: E402
+from .ui import follow_style  # noqa: E402
 
 # Reading position is kept as a fraction of the page height, so it survives text-size changes.
 _GET_POS = "(() => { const h = document.documentElement.scrollHeight; return h > 0 ? scrollY / h : 0; })()"
@@ -166,7 +167,8 @@ class ReaderView(Gtk.Box):
         self.zoom = float(store.get_setting("reader.zoom", "1.0") or 1.0)
         self.family = store.get_setting("reader.font", "serif") or "serif"
         self.measure = store.get_setting("reader.measure", "38") or "38"
-        Adw.StyleManager.get_default().connect("notify::dark", lambda *_a: self.refresh())
+        self._style: tuple | None = None   # (dark, accent) the shown page was rendered with
+        follow_style(self, self._on_style, "accent-color")
 
     # ── rendering ────────────────────────────────────────────
     def _resolve(self, image_id: str):
@@ -219,20 +221,42 @@ class ReaderView(Gtk.Box):
         self._gen += 1
         self._load(f'<main class="wide">{fragment}</main>', body_class="diffdoc")
 
-    def _load(self, main_html: str, body_class: str = "") -> None:
-        dark = Adw.StyleManager.get_default().get_dark()
-        palette = dict(_DARK if dark else _LIGHT)
+    @staticmethod
+    def _current_style() -> tuple[bool, str | None]:
+        sm = Adw.StyleManager.get_default()
         try:   # follow the system accent colour where libadwaita exposes it (1.6+)
-            rgba = Adw.StyleManager.get_default().get_accent_color_rgba()
-            palette["accent"] = "#%02x%02x%02x" % tuple(int(c * 255) for c in (rgba.red, rgba.green, rgba.blue))
+            rgba = sm.get_accent_color_rgba()
+            accent = "#%02x%02x%02x" % tuple(int(c * 255) for c in (rgba.red, rgba.green, rgba.blue))
         except (AttributeError, TypeError):
-            pass
+            accent = None
+        return sm.get_dark(), accent
+
+    def _on_style(self) -> None:
+        if self._style is not None and self._style != self._current_style():
+            self.refresh()
+
+    def _load(self, main_html: str, body_class: str = "") -> None:
+        self._style = self._current_style()
+        dark, accent = self._style
+        palette = dict(_DARK if dark else _LIGHT)
+        if accent:
+            palette["accent"] = accent
         css = _CSS % dict(palette, scheme="dark" if dark else "light", size=round(17 * self.zoom, 1),
                           family=FONT_FAMILIES.get(self.family, FONT_FAMILIES["serif"]), measure=self.measure)
         html = (f'<!doctype html><html><head><meta charset="utf-8">'
                 f'<meta http-equiv="Content-Security-Policy" content="{CSP}">'
                 f'<style>{css}</style></head><body class="{body_class}">{main_html}</body></html>')
-        self.web.load_html(html, "about:blank")
+        if self.web is not None:
+            self.web.load_html(html, "about:blank")
+
+    def teardown(self) -> None:
+        """Free the WebKit view for good (the page or dialog showing this reader has closed)."""
+        self._stop_ticking()
+        self._last = None
+        if self.web is not None:
+            web, self.web = self.web, None
+            self.remove(web)
+            web.run_dispose()
 
     def refresh(self) -> None:
         if self._last:
@@ -241,6 +265,8 @@ class ReaderView(Gtk.Box):
 
     # ── reading position ─────────────────────────────────────
     def _eval(self, script: str, on_value: Callable[[float], None] | None = None) -> None:
+        if self.web is None:
+            return
         gen = self._gen
 
         def done(web, res):

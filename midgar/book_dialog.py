@@ -13,7 +13,7 @@ from gi.repository import Adw, Gtk  # noqa: E402
 from .images import prepare_image  # noqa: E402
 from .library_page import make_cover  # noqa: E402
 from .store import Book, normalize_tags  # noqa: E402
-from .ui import IMAGE_FILTER, pick_files, read_file, shortcut  # noqa: E402
+from .ui import IMAGE_FILTER, clear_children, pick_files, read_file, release_when_gone, shortcut  # noqa: E402
 
 
 class BookDialog(Adw.Dialog):
@@ -132,7 +132,7 @@ class BookDialog(Adw.Dialog):
         self._refresh_tags()
 
     def _refresh_tags(self):
-        self.tag_flow.remove_all()
+        clear_children(self.tag_flow)
         for t in self.tags:
             chip = Gtk.Box(spacing=2, halign=Gtk.Align.START)
             chip.add_css_class("tag-chip")
@@ -148,7 +148,7 @@ class BookDialog(Adw.Dialog):
 
         have = {t.casefold() for t in self.tags}
         unused = [t for t in self.all_tags if t.casefold() not in have]
-        self.suggest_flow.remove_all()
+        clear_children(self.suggest_flow)
         for t in unused:
             btn = Gtk.Button(label=t, tooltip_text=f"Add “{t}”", halign=Gtk.Align.START)
             btn.add_css_class("tag-suggestion")
@@ -206,3 +206,4 @@ class BookDialog(Adw.Dialog):
     def _on_closed(self, *_a):
         # release uploads from this session; GC keeps whichever one became the cover
         self.store.discard_pending(self.session_images)
+        release_when_gone(self)

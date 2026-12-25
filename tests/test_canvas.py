@@ -184,3 +184,15 @@ def test_bad_backups_are_refused(tmp_path):
     with pytest.raises(CanvasBackupError, match="damaged"):     # a picture listed but not in the file
         read_backup(zipped("d.zip", {"format": "midgar-canvases", "version": 1, "canvases": [],
                                      "images": {"i": {"file": "images/i.png", "mime": "image/png"}}}))
+
+
+def test_reverse_link(store):
+    v = store.create_canvas("V")
+    a, b = (store.add_card(v.id, "note", i * 300, 0, 200, 100) for i in range(2))
+    link = store.add_link(v.id, a.id, b.id)
+    assert store.reverse_link(link.id)
+    got = store.list_links(v.id)
+    assert [(x.src, x.dst) for x in got] == [(b.id, a.id)]
+    store.add_link(v.id, a.id, b.id)                 # now connected both ways
+    assert not store.reverse_link(link.id)           # reversing would repeat a connection
+    assert len(store.list_links(v.id)) == 2

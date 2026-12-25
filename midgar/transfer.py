@@ -216,7 +216,8 @@ def export_zip(store: Store, dest: Path | str, book_ids: list[str] | None = None
     dest = Path(dest)
     books = store.list_books()
     if book_ids is not None:
-        books = [b for b in books if b.id in set(book_ids)]
+        wanted = set(book_ids)
+        books = [b for b in books if b.id in wanted]
     tmp = dest.with_name(dest.name + ".part")
     try:
         with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -225,8 +226,10 @@ def export_zip(store: Store, dest: Path | str, book_ids: list[str] | None = None
             for n, book in enumerate(books, 1):
                 base = safe_name(book.title, "Book")
                 folder = base if len(books) == 1 else f"{n:0{width}d} - {base}"
-                while folder.lower() in used:
-                    folder += " (2)"
+                name, k = folder, 2
+                while name.lower() in used:       # "X (2)", "X (3)", … (not "X (2) (2)")
+                    name, k = f"{folder} ({k})", k + 1
+                folder = name
                 used.add(folder.lower())
                 _write_book(zf, store, book, folder)
         os.chmod(tmp, 0o600)

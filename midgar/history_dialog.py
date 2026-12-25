@@ -14,7 +14,7 @@ from gi.repository import Adw, Gtk  # noqa: E402
 from . import textdiff  # noqa: E402
 from .reader import ReaderView  # noqa: E402
 from .store import Revision, word_count  # noqa: E402
-from .ui import confirm, plural  # noqa: E402
+from .ui import clear_children, confirm, plural, release_when_gone  # noqa: E402
 
 
 def when(ts: float, now: dt.datetime | None = None) -> str:
@@ -123,10 +123,15 @@ class HistoryDialog(Adw.Dialog):
         self.add_breakpoint(bp)
 
         self._reload()
+        self.connect("closed", lambda *_a: release_when_gone(self))     # frees its WebKit view
+
+    def teardown(self):
+        self.preview.teardown()
+        clear_children(self.list)
 
     def _reload(self):
         self.revisions = self.store.list_revisions(self.chapter_id)
-        self.list.remove_all()
+        clear_children(self.list)
         for rev in self.revisions:
             words = word_count(rev.content)
             sub = f"{plural(words, 'word')} · {_delta(words, self.current_words)}"

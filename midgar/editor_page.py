@@ -18,7 +18,7 @@ from .images import prepare_image  # noqa: E402
 from .reader import ReaderView  # noqa: E402
 from .store import image_refs, word_count  # noqa: E402
 from . import attachments  # noqa: E402
-from .ui import ATTACH_FILTER, pick_files, plural, read_file, shortcut  # noqa: E402
+from .ui import ATTACH_FILTER, add_controller, follow_style, pick_files, plural, read_file, shortcut  # noqa: E402
 
 # Crash recovery: unsaved text is copied to a draft once typing pauses this
 # long, or at least this often while it doesn't (seconds).
@@ -48,6 +48,8 @@ class EditorPage(Adw.NavigationPage):
         source = draft or chapter       # unsaved text left by a crash wins over the saved chapter
         self._saved_words = word_count(chapter.content) if chapter else 0     # for the writing goal
         self._today = self.store.words_written(1)[0][1]
+        self._goal = goal(self.store)
+        self._status_timer = 0
 
         # ── header ──
         header = Adw.HeaderBar(show_back_button=False)
@@ -84,7 +86,7 @@ class EditorPage(Adw.NavigationPage):
         self.title_entry.connect("activate", lambda *_a: self.view.grab_focus())
         title_focus = Gtk.EventControllerFocus()
         title_focus.connect("leave", lambda *_a: GLib.idle_add(self._title_written))
-        self.title_entry.add_controller(title_focus)
+        add_controller(self.title_entry, title_focus)
 
         self.buffer = GtkSource.Buffer()
         lang = GtkSource.LanguageManager.get_default().get_language("markdown")
@@ -92,10 +94,10 @@ class EditorPage(Adw.NavigationPage):
             self.buffer.set_language(lang)
         self.buffer.set_highlight_matching_brackets(False)
         self._sync_scheme()
-        Adw.StyleManager.get_default().connect("notify::dark", lambda *_a: self._sync_scheme())
+        follow_style(self.view_stack, self._sync_scheme)
         self.buffer.set_text(source.content if source else "")
         self.buffer.set_modified(False)
-        self.buffer.connect("changed", lambda *_a: (self._mark_dirty(), self._update_status()))
+        self.buffer.connect("changed", lambda *_a: self._mark_dirty())
 
         self.view = GtkSource.View(buffer=self.buffer, wrap_mode=Gtk.WrapMode.WORD_CHAR,
                                    top_margin=12, bottom_margin=160, left_margin=4, right_margin=4,
@@ -109,7 +111,7 @@ class EditorPage(Adw.NavigationPage):
         self.view.connect("paste-clipboard", self._on_paste)
         drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
         drop.connect("drop", self._on_drop_files)
-        self.view.add_controller(drop)
+        add_controller(self.view, drop)
 
         title_clamp = Adw.Clamp(maximum_size=780, tightening_threshold=600,
                                 child=self.title_entry, margin_top=22, margin_start=24, margin_end=24)
@@ -201,6 +203,14 @@ class EditorPage(Adw.NavigationPage):
         self._update_title()
         GLib.idle_add(self._initial_focus, chapter is None)
 
+    def teardown(self):
+        """Called once the editor has been closed (see ui.release_when_gone)."""
+        self._stop_draft_timer()
+        if self._status_timer:
+            GLib.source_remove(self._status_timer)
+            self._status_timer = 0
+        self.preview.teardown()
+
     def _initial_focus(self, new: bool):
         if new:
             self.title_entry.grab_focus()
@@ -267,7 +277,9 @@ class EditorPage(Adw.NavigationPage):
         if not self.dirty:
             self.dirty = True
             self._update_title()
-        self._update_status()
+            self._update_status()
+        else:
+            self._schedule_status()
         self._last_change = time.monotonic()
         if not self._draft_timer:
             self._first_change = self._last_change
@@ -318,12 +330,13 @@ class EditorPage(Adw.NavigationPage):
 
     def refresh_goal(self):
         self._today = self.store.words_written(1)[0][1]
+        self._goal = goal(self.store)
         self._update_status()
 
     def _celebrate(self):
         """A toast the first time today's goal is reached."""
         before, self._today = self._today, self.store.words_written(1)[0][1]
-        g = goal(self.store)
+        g = self._goal
         day = str(self.store.words_written(1)[0][0])
         if g and before < g <= self._today and self.store.get_setting("goal.reached") != day:
             self.store.set_setting("goal.reached", day)
@@ -342,11 +355,25 @@ class EditorPage(Adw.NavigationPage):
     def _text(self) -> str:
         return self.buffer.get_text(self.buffer.get_start_iter(), self.buffer.get_end_iter(), True)
 
+    def _schedule_status(self):
+        """Counting words means reading the whole chapter: while typing, do it once a pause comes."""
+        if self._status_timer:
+            GLib.source_remove(self._status_timer)
+        self._status_timer = GLib.timeout_add(150, self._status_due)
+
+    def _status_due(self) -> bool:
+        self._status_timer = 0
+        self._update_status()
+        return False
+
     def _update_status(self):
+        if self._status_timer:
+            GLib.source_remove(self._status_timer)
+            self._status_timer = 0
         text = self._text()
         words = word_count(text)
         self.count_label.set_label(f"{plural(words, 'word')}  ·  {plural(len(text), 'character')}")
-        g = goal(self.store)
+        g = self._goal
         self.goal_box.set_visible(g > 0)
         if g:
             today = self._today + (0 if self._restored else max(0, words - self._saved_words))
@@ -392,6 +419,8 @@ class EditorPage(Adw.NavigationPage):
         else:
             start = end = buf.get_iter_at_mark(buf.get_insert())
         first, last = start.get_line(), end.get_line()
+        if last > first and end.starts_line():
+            last -= 1                   # a selection ending at a line's start doesn't include it
         buf.begin_user_action()
         for line in range(first, last + 1):
             _ok, it = buf.get_iter_at_line(line)
